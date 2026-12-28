@@ -210,6 +210,11 @@ where
 /// * The present value and future value are both positive, the future value is less than the
 /// present value, and the periodic rate is zero or positive.
 ///
+/// The call also returns `FinanceError::InvalidPeriod` if the calculated number of periods,
+/// rounded up to a whole number, is larger than `u32::MAX`. The whole-period count stored in the
+/// solution is a `u32`, so it could not be represented. Use [`periods`](fn.periods.html) to get
+/// such a result as an `f64`.
+///
 /// # Examples
 /// ```
 /// use finance_solution::*;
@@ -275,6 +280,18 @@ where
 ///
 /// // Print the period-by-period values as a formatted table.
 /// solution.print_series_table();
+/// ```
+/// Calculated periods too large to store as a whole number:
+/// ```
+/// use finance_solution::{periods, periods_solution, FinanceError};
+///
+/// // A tiny rate means it takes billions of periods to grow $1 to $1,000,000.
+/// let solution = periods_solution(1e-12, -1.0, 1e6, false);
+/// assert!(matches!(solution, Err(FinanceError::InvalidPeriod { .. })));
+///
+/// // The fractional result is still available as an f64.
+/// let fractional = periods(1e-12, -1.0, 1e6, false).unwrap();
+/// assert!(fractional > f64::from(u32::MAX));
 /// ```
 pub fn periods_solution<P, F, C>(
     rate: f64,
@@ -360,6 +377,17 @@ pub(crate) fn periods_solution_internal(
 ) -> crate::FinanceResult<TvmSolution> {
     let fractional_periods =
         periods_internal(rate, present_value, future_value, continuous_compounding)?;
+    // The whole-period count is stored as a u32, and `as u32` saturates, so a calculated count
+    // above u32::MAX would be reported as u32::MAX. Building the period-by-period series from
+    // that count would also try to allocate billions of entries. Reject such results instead.
+    if crate::round_4(fractional_periods).ceil() > f64::from(u32::MAX) {
+        return Err(crate::FinanceError::InvalidPeriod {
+            period: u32::MAX,
+            periods: u32::MAX,
+            message:
+                "calculated periods exceed the largest whole number of periods that fits in u32",
+        });
+    }
     let (formula, symbolic_formula) = if continuous_compounding {
         let formula = format!(
             "{:.2} = ln({:.4} / {:.4}) / {:.6}",
@@ -802,5 +830,45 @@ mod tests {
             17.7883276800301f64,
             17.9198322838256f64,
         );
+    }
+}
+
+#[cfg(test)]
+mod periods_u32_range_tests {
+    use crate::*;
+
+    #[test]
+    fn periods_solution_rejects_count_above_u32_max() {
+        // Before the fix these returned Ok with periods() == u32::MAX, and series() then tried to
+        // allocate billions of entries and aborted.
+        for continuous in [false, true] {
+            let result = periods_solution(1e-12, -1.0, 1e6, continuous);
+            assert!(
+                matches!(result, Err(FinanceError::InvalidPeriod { .. })),
+                "continuous={continuous}: {result:?}"
+            );
+            let result = periods_solution(1e-9, -1.0, 1e3, continuous);
+            assert!(
+                matches!(result, Err(FinanceError::InvalidPeriod { .. })),
+                "continuous={continuous}: {result:?}"
+            );
+        }
+        // The fractional count is still available from periods().
+        let fractional = periods(1e-12, -1.0, 1e6, false).unwrap();
+        assert!(fractional > f64::from(u32::MAX));
+    }
+
+    #[test]
+    fn periods_solution_keeps_large_counts_within_u32() {
+        // Just under the limit: the whole-period count still fits in u32.
+        let solution = periods_solution(1e-9, -1.0, 50.0, false).unwrap();
+        let fractional = solution.fractional_periods();
+        assert!(fractional < f64::from(u32::MAX), "{fractional}");
+        assert!(fractional > 3.9e9, "{fractional}");
+        assert_eq!(solution.periods(), fractional.ceil() as u32);
+
+        // Ordinary results are unchanged.
+        let solution = periods_solution(0.035, -100_000.0, 200_000.0, false).unwrap();
+        assert_eq!(solution.periods(), 21);
     }
 }
