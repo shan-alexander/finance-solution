@@ -65,9 +65,14 @@ use crate::*;
 /// zero.
 ///
 /// # Errors
-/// The call returns [`FinanceError`] if the present value is zero and the future value is nonzero or vice versa.
-/// It also returns an error if the number of periods is zero and the present value is not equal to the
-/// future value. In both cases this is because there's no periodic rate that could make that work.
+/// The call returns [`FinanceError`] if:
+/// * `present_value` or `future_value` is non-finite (NaN or infinity).
+/// * `present_value` and `future_value` have the same sign (both positive or both negative).
+/// * `present_value` is zero and `future_value` is nonzero.
+/// * `periods` is zero and `present_value + future_value != 0.0`.
+/// * `future_value` is zero with nonzero `present_value` under continuous compounding (exponential
+///   decay `e^(r * n)` never reaches zero for any finite rate). Under simple compounding with
+///   `periods > 0`, `future_value == 0.0` returns `Ok(-1.0)` (-100%).
 ///
 /// # Examples
 /// ```
@@ -144,9 +149,14 @@ where
 /// zero.
 ///
 /// # Errors
-/// The call returns [`FinanceError`] if the present value is zero and the future value is nonzero or vice versa.
-/// It also returns an error if the number of periods is zero and the present value is not equal to the
-/// future value. In both cases this is because there's no periodic rate that could make that work.
+/// The call returns [`FinanceError`] if:
+/// * `present_value` or `future_value` is non-finite (NaN or infinity).
+/// * `present_value` and `future_value` have the same sign (both positive or both negative).
+/// * `present_value` is zero and `future_value` is nonzero.
+/// * `periods` is zero and `present_value + future_value != 0.0`.
+/// * `future_value` is zero with nonzero `present_value` under continuous compounding (exponential
+///   decay `e^(r * n)` never reaches zero for any finite rate). Under simple compounding with
+///   `periods > 0`, `future_value == 0.0` returns `Ok(-1.0)` (-100%).
 ///
 /// # Examples
 /// Calculate a periodic rate and examine the period-by-period values.
@@ -212,9 +222,6 @@ fn rate_internal(
     if present_value + future_value == 0.0 {
         return Ok(0.0);
     }
-    if future_value == 0.0 {
-        return Ok(-1.0);
-    }
     if (present_value < 0.0 && future_value < 0.0) || (present_value > 0.0 && future_value > 0.0) {
         return Err(crate::FinanceError::SameSignValues {
             present_value,
@@ -230,6 +237,14 @@ fn rate_internal(
         return Err(crate::FinanceError::Unsolvable {
             message: "periods is zero and present + future value is nonzero; cannot solve for rate",
         });
+    }
+    if future_value == 0.0 {
+        if continuous_compounding {
+            return Err(crate::FinanceError::Unsolvable {
+                message: "future value is zero with nonzero present value under continuous compounding; cannot solve for rate",
+            });
+        }
+        return Ok(-1.0);
     }
     let rate = if continuous_compounding {
         (-future_value / present_value).ln() / periods as f64
@@ -337,6 +352,53 @@ mod tests {
     fn test_rate_err_zero_periods() {
         // Zero periods, values don't add up to zero.
         assert!(rate(0, 10_000.0, 10_000.0, false).is_err());
+    }
+
+    #[test]
+    fn test_rate_zero_future_value_edge_cases() {
+        // Zero periods with nonzero PV and zero FV is unsolvable (no rate changes PV in 0 periods).
+        assert!(matches!(
+            rate(0, -1_000.0, 0.0, false),
+            Err(FinanceError::Unsolvable { .. })
+        ));
+        assert!(matches!(
+            rate(0, 1_000.0, 0.0, false),
+            Err(FinanceError::Unsolvable { .. })
+        ));
+        assert!(matches!(
+            rate(0, -1_000.0, 0.0, true),
+            Err(FinanceError::Unsolvable { .. })
+        ));
+        assert!(matches!(
+            rate_solution(0, -1_000.0, 0.0, false),
+            Err(FinanceError::Unsolvable { .. })
+        ));
+
+        // Continuous compounding with nonzero PV and zero FV is unsolvable: e^(r*n) > 0 for all finite r.
+        assert!(matches!(
+            rate(5, -1_000.0, 0.0, true),
+            Err(FinanceError::Unsolvable { .. })
+        ));
+        assert!(matches!(
+            rate(5, 1_000.0, 0.0, true),
+            Err(FinanceError::Unsolvable { .. })
+        ));
+        assert!(matches!(
+            rate_solution(5, -1_000.0, 0.0, true),
+            Err(FinanceError::Unsolvable { .. })
+        ));
+
+        // Simple compounding with periods > 0 and FV == 0 has exact solution r = -1.0 (-100%).
+        let r_neg = rate(5, -1_000.0, 0.0, false).unwrap();
+        assert_rounded_6(-1.0, r_neg);
+        assert_rounded_6(0.0, future_value(r_neg, 5, -1_000.0, false).unwrap());
+        assert_rounded_6(-1.0, rate(1, 1_000.0, 0.0, false).unwrap());
+        assert_rounded_6(-1.0, rate_solution(5, -1_000.0, 0.0, false).unwrap().rate());
+
+        // Both PV and FV zero remains Ok(0.0) regardless of periods or compounding.
+        assert_rounded_6(0.0, rate(0, 0.0, 0.0, false).unwrap());
+        assert_rounded_6(0.0, rate(0, 0.0, 0.0, true).unwrap());
+        assert_rounded_6(0.0, rate(5, 0.0, 0.0, true).unwrap());
     }
 
     /*
