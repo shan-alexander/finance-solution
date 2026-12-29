@@ -27,7 +27,7 @@ num-format = "0.4"
 itertools = "0.15"
 
 [dev-dependencies]
-criterion = "0.8"
+criterion = "0.5"
 proptest = "1.6"
 
 # Historical educational docs and Excel-style numerics trip many style lints.
