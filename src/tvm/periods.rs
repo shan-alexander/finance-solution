@@ -431,32 +431,32 @@ mod tests {
 
     #[test]
     fn test_periods_err_rate_nan() {
-        assert!(periods(std::f64::NAN, 1_000.0, 2_000.0, false).is_err());
+        assert!(periods(f64::NAN, 1_000.0, 2_000.0, false).is_err());
     }
 
     #[test]
     fn test_periods_err_rate_inf() {
-        assert!(periods(std::f64::NEG_INFINITY, 1_000.0, 2_000.0, false).is_err());
+        assert!(periods(f64::NEG_INFINITY, 1_000.0, 2_000.0, false).is_err());
     }
 
     #[test]
     fn test_periods_err_present_value_nan() {
-        assert!(periods(0.04, std::f64::NAN, 1_000.0, false).is_err());
+        assert!(periods(0.04, f64::NAN, 1_000.0, false).is_err());
     }
 
     #[test]
     fn test_periods_err_present_value_inf() {
-        assert!(periods(0.04, std::f64::INFINITY, 1_000.0, false).is_err());
+        assert!(periods(0.04, f64::INFINITY, 1_000.0, false).is_err());
     }
 
     #[test]
     fn test_periods_err_future_value_nan() {
-        assert!(periods(0.04, 1_000.0, std::f64::NAN, false).is_err());
+        assert!(periods(0.04, 1_000.0, f64::NAN, false).is_err());
     }
 
     #[test]
     fn test_periods_err_future_value_inf() {
-        assert!(periods(0.04, 1_000.0, std::f64::NEG_INFINITY, false).is_err());
+        assert!(periods(0.04, 1_000.0, f64::NEG_INFINITY, false).is_err());
     }
 
     #[test]

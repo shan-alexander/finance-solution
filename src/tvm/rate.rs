@@ -327,25 +327,25 @@ mod tests {
     #[test]
     fn test_rate_err_present_value_nan() {
         // The present value is not a number.
-        assert!(rate(12, std::f64::NAN, 1_000.0, false).is_err());
+        assert!(rate(12, f64::NAN, 1_000.0, false).is_err());
     }
 
     #[test]
     fn test_rate_err_present_value_inf() {
         // The present value is infinite.
-        assert!(rate(12, std::f64::INFINITY, 1_000.0, false).is_err());
+        assert!(rate(12, f64::INFINITY, 1_000.0, false).is_err());
     }
 
     #[test]
     fn test_rate_err_future_value_nan() {
         // The future value is not a number.
-        assert!(rate(12, 1_000.0, std::f64::NAN, false).is_err());
+        assert!(rate(12, 1_000.0, f64::NAN, false).is_err());
     }
 
     #[test]
     fn test_rate_err_future_value_inf() {
         // The future value is infinite.
-        assert!(rate(12, 1_000.0, std::f64::NEG_INFINITY, false).is_err());
+        assert!(rate(12, 1_000.0, f64::NEG_INFINITY, false).is_err());
     }
 
     #[test]
