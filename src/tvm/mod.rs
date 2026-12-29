@@ -644,7 +644,7 @@ impl TvmSolution {
                 continuous_compounding,
             )
             .expect("validated TvmSolution inputs");
-            entries.push((std::f64::INFINITY, present_value));
+            entries.push((f64::INFINITY, present_value));
         }
 
         let setup = format!("Compare present values with different compounding periods where the rate is {} and the future value is {}.", format_rate(rate_for_single_period), format_float(self.future_value));
@@ -774,7 +774,7 @@ impl TvmSolution {
                 continuous_compounding,
             )
             .expect("validated TvmSolution inputs");
-            entries.push((std::f64::INFINITY, future_value));
+            entries.push((f64::INFINITY, future_value));
         }
 
         let setup = format!("Compare future values with different compounding periods where the rate is {} and the present value is {}.", format_rate(rate_for_single_period), format_float(self.present_value));
