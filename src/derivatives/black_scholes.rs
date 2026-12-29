@@ -66,7 +66,7 @@ use crate::derivatives::types::{
     forward_moneyness, intrinsic, time_value, validate_bsm_params, BsmParams, OptionType,
     ValidatedBsm,
 };
-use crate::util::error::FinanceResult;
+use crate::util::error::{require_finite, FinanceResult};
 use crate::{columns_with_strings, print_table_locale_opt};
 
 /// First-order BSM Greeks.
@@ -228,32 +228,116 @@ impl BsmSolution {
 /// **Trading:** model mark for edge vs mid (after fees).  
 /// **Engineering:** pure function of [`BsmParams`]; validate domain first.
 ///
+/// At expiry (`T = 0`) the price is the intrinsic value. With zero volatility and positive time,
+/// the price is the discounted intrinsic value of the forward.
+///
 /// # Errors
 /// Non-finite or non-positive spot/strike; negative time or vol.
+///
+/// Returns [`crate::FinanceError::NonFinite`] if the computed price is NaN or infinite, for
+/// example when an extremely negative rate or dividend yield makes the discounted values overflow.
+///
+/// # Examples
+/// ```
+/// use finance_solution::derivatives::{bsm_price, BsmParams, OptionType};
+/// use finance_solution::FinanceError;
+///
+/// let p = BsmParams::atm_one_year(100.0, 0.05, 0.20);
+/// assert!((bsm_price(p, OptionType::Call).unwrap() - 10.4506).abs() < 1e-3);
+///
+/// // Finite inputs do not guarantee a representable price.
+/// let extreme = BsmParams { rate: -1000.0, ..p };
+/// assert_eq!(
+///     bsm_price(extreme, OptionType::Put),
+///     Err(FinanceError::NonFinite { field: "bsm_price", value: f64::INFINITY })
+/// );
+///
+/// // At expiry the rate no longer affects the payoff.
+/// let expired = BsmParams { time_years: 0.0, spot: 90.0, ..extreme };
+/// assert_eq!(bsm_price(expired, OptionType::Put).unwrap(), 10.0);
+/// ```
 pub fn bsm_price(params: BsmParams, option_type: OptionType) -> FinanceResult<f64> {
     validate_bsm_params(params)?;
-    Ok(price_unchecked(params, option_type))
+    let price = price_unchecked(params, option_type);
+    require_finite("bsm_price", price)?;
+    Ok(price)
 }
 
 /// European BSM Greeks (see [`BsmGreeks`] for units).
 ///
 /// **Trading:** feed risk aggregators and hedge ratios.  
 /// **Engineering:** one call returns all first-order Greeks for a snapshot.
+///
+/// # Errors
+/// Returns an error if any input is non-finite, spot or strike is not positive, or time or
+/// volatility is negative.
+///
+/// Returns [`crate::FinanceError::NonFinite`] for the first non-finite Greek, in the order delta,
+/// gamma, vega, theta, rho. The error's field identifies the Greek, for example
+/// `"bsm_greeks.gamma"`.
+/// The price itself can still be finite in such cases.
+///
+/// # Examples
+/// ```
+/// use finance_solution::derivatives::{bsm_greeks, bsm_price, BsmParams, OptionType};
+/// use finance_solution::FinanceError;
+///
+/// let p = BsmParams::atm_one_year(100.0, 0.05, 0.20);
+/// assert!(bsm_greeks(p, OptionType::Call).unwrap().gamma > 0.0);
+///
+/// // Gamma grows without bound as spot approaches zero.
+/// let tiny = BsmParams::atm_one_year(1e-320, 0.0, 0.20);
+/// assert!(bsm_price(tiny, OptionType::Call).unwrap().is_finite());
+/// assert_eq!(
+///     bsm_greeks(tiny, OptionType::Call),
+///     Err(FinanceError::NonFinite { field: "bsm_greeks.gamma", value: f64::INFINITY })
+/// );
+/// ```
 pub fn bsm_greeks(params: BsmParams, option_type: OptionType) -> FinanceResult<BsmGreeks> {
     validate_bsm_params(params)?;
-    Ok(greeks_unchecked(params, option_type))
+    let g = greeks_unchecked(params, option_type);
+    check_greeks(&g)?;
+    Ok(g)
 }
 
 /// Cross Greeks: vanna, volga, charm (see [`BsmCrossGreeks`]).
 ///
 /// **Trading:** surface risk (vanna/volga) and overnight Δ drift (charm).  
 /// **Engineering:** same validation as [`bsm_greeks`]; zeros at T=0 or σ=0.
+///
+/// # Errors
+/// Returns an error if any input is non-finite, spot or strike is not positive, or time or
+/// volatility is negative.
+///
+/// Returns [`crate::FinanceError::NonFinite`] for the first non-finite cross Greek, in the order
+/// vanna, volga, charm.
+///
+/// # Examples
+/// ```
+/// use finance_solution::derivatives::{bsm_cross_greeks, BsmParams, OptionType};
+/// use finance_solution::FinanceError;
+///
+/// let p = BsmParams::atm_one_year(100.0, 0.05, 0.20);
+/// assert!(bsm_cross_greeks(p, OptionType::Call).unwrap().charm.is_finite());
+///
+/// // Charm can overflow extremely close to expiry.
+/// let near_expiry = BsmParams { time_years: 1e-320, ..p };
+/// assert_eq!(
+///     bsm_cross_greeks(near_expiry, OptionType::Call),
+///     Err(FinanceError::NonFinite {
+///         field: "bsm_cross_greeks.charm",
+///         value: f64::NEG_INFINITY,
+///     })
+/// );
+/// ```
 pub fn bsm_cross_greeks(
     params: BsmParams,
     option_type: OptionType,
 ) -> FinanceResult<BsmCrossGreeks> {
     validate_bsm_params(params)?;
-    Ok(cross_greeks_unchecked(params, option_type))
+    let g = cross_greeks_unchecked(params, option_type);
+    check_cross_greeks(&g)?;
+    Ok(g)
 }
 
 /// d1/d2 and discount factors (for teaching / advanced use).
@@ -267,15 +351,44 @@ pub fn bsm_terms(params: BsmParams) -> FinanceResult<BsmTerms> {
 /// **Trading:** large residual on **market** mids may mean bad quotes, early exercise
 /// premium (American), or dividends — not free arb without costs.  
 /// **Engineering:** use on **model** prices as a self-consistency test (should be ~0).
+///
+/// # Errors
+/// Returns the same errors as [`bsm_price`] for the call or the put, and
+/// [`crate::FinanceError::NonFinite`] if the residual itself is NaN or infinite.
+///
+/// # Examples
+/// ```
+/// use finance_solution::derivatives::{put_call_parity_residual, BsmParams};
+/// use finance_solution::FinanceError;
+///
+/// let p = BsmParams::atm_one_year(100.0, 0.05, 0.20);
+/// assert!(put_call_parity_residual(p).unwrap().abs() < 1e-8);
+///
+/// let extreme = BsmParams { dividend_yield: -1000.0, ..p };
+/// assert!(matches!(
+///     put_call_parity_residual(extreme),
+///     Err(FinanceError::NonFinite { .. })
+/// ));
+/// ```
 pub fn put_call_parity_residual(params: BsmParams) -> FinanceResult<f64> {
     let c = bsm_price(params, OptionType::Call)?;
     let p = bsm_price(params, OptionType::Put)?;
     let disc = (-params.rate * params.time_years).exp();
     let div = (-params.dividend_yield * params.time_years).exp();
-    Ok(c - p - (params.spot * div - params.strike * disc))
+    let residual = c - p - (params.spot * div - params.strike * disc);
+    require_finite("put_call_parity_residual", residual)?;
+    Ok(residual)
 }
 
 /// Full teaching solution (price, greeks, intrinsic, parity, formulas).
+///
+/// The intermediate terms in [`BsmSolution::terms`] follow [`bsm_terms`]: at expiry or zero
+/// volatility, `d1` and `d2` can be infinite to represent the limiting case.
+///
+/// # Errors
+/// Returns an error for invalid inputs. A non-finite price returns
+/// [`crate::FinanceError::NonFinite`] with field `"premium"`. Non-finite Greeks, cross Greeks,
+/// or a non-finite put–call parity residual also return [`crate::FinanceError::NonFinite`].
 ///
 /// # Examples
 /// ```
@@ -285,6 +398,10 @@ pub fn put_call_parity_residual(params: BsmParams) -> FinanceResult<f64> {
 /// assert!(sol.parity_residual.abs() < 1e-8);
 /// assert!(sol.greeks.vega_per_vol_point() > 0.0);
 /// // sol.print_table();
+///
+/// // A finite price does not imply that every Greek is finite.
+/// let tiny = BsmParams::atm_one_year(1e-320, 0.0, 0.20);
+/// assert!(bsm_solution(tiny, OptionType::Call).is_err());
 /// ```
 pub fn bsm_solution(params: BsmParams, option_type: OptionType) -> FinanceResult<BsmSolution> {
     let _ = ValidatedBsm::new(params)?;
@@ -294,6 +411,8 @@ pub fn bsm_solution(params: BsmParams, option_type: OptionType) -> FinanceResult
     let terms = terms_unchecked(params);
     let intrinsic_v = intrinsic(params.spot, params.strike, option_type)?;
     let tv = time_value(price, params.spot, params.strike, option_type)?;
+    check_greeks(&greeks)?;
+    check_cross_greeks(&cross_greeks)?;
     let fm = forward_moneyness(params)?;
     let parity = put_call_parity_residual(params)?;
     let formula = format!(
@@ -327,6 +446,35 @@ pub fn bsm_solution(params: BsmParams, option_type: OptionType) -> FinanceResult
         formula,
         symbolic_formula: symbolic,
     })
+}
+
+// The success path combines the checks; identify the offending field only on failure.
+#[inline]
+fn check_greeks(g: &BsmGreeks) -> FinanceResult<()> {
+    let finite = g.delta.is_finite()
+        & g.gamma.is_finite()
+        & g.vega.is_finite()
+        & g.theta.is_finite()
+        & g.rho.is_finite();
+    if finite {
+        return Ok(());
+    }
+    require_finite("bsm_greeks.delta", g.delta)?;
+    require_finite("bsm_greeks.gamma", g.gamma)?;
+    require_finite("bsm_greeks.vega", g.vega)?;
+    require_finite("bsm_greeks.theta", g.theta)?;
+    require_finite("bsm_greeks.rho", g.rho)
+}
+
+#[inline]
+fn check_cross_greeks(g: &BsmCrossGreeks) -> FinanceResult<()> {
+    let finite = g.vanna.is_finite() & g.volga.is_finite() & g.charm.is_finite();
+    if finite {
+        return Ok(());
+    }
+    require_finite("bsm_cross_greeks.vanna", g.vanna)?;
+    require_finite("bsm_cross_greeks.volga", g.volga)?;
+    require_finite("bsm_cross_greeks.charm", g.charm)
 }
 
 fn terms_unchecked(p: BsmParams) -> BsmTerms {
@@ -511,12 +659,17 @@ fn cross_greeks_unchecked(p: BsmParams, option_type: OptionType) -> BsmCrossGree
     }
 }
 
+// The implied-volatility solver handles its own non-finite evaluations. Keep these internal
+// evaluations unchanged so that another non-finite Greek (such as gamma) does not discard a
+// usable vega.
 pub(crate) fn price_raw(params: BsmParams, option_type: OptionType) -> FinanceResult<f64> {
-    bsm_price(params, option_type)
+    validate_bsm_params(params)?;
+    Ok(price_unchecked(params, option_type))
 }
 
 pub(crate) fn vega_raw(params: BsmParams, option_type: OptionType) -> FinanceResult<f64> {
-    Ok(bsm_greeks(params, option_type)?.vega)
+    validate_bsm_params(params)?;
+    Ok(greeks_unchecked(params, option_type).vega)
 }
 
 #[cfg(test)]
@@ -640,5 +793,159 @@ mod tests {
         let sol =
             bsm_solution(BsmParams::atm_one_year(100.0, 0.05, 0.2), OptionType::Call).unwrap();
         assert!(sol.cross_greeks.volga > 0.0);
+    }
+
+    fn assert_nonfinite<T: std::fmt::Debug>(result: FinanceResult<T>, expected: &str) {
+        match result {
+            Err(crate::FinanceError::NonFinite { field, value }) => {
+                assert_eq!(field, expected);
+                assert!(!value.is_finite());
+            }
+            other => panic!("expected non-finite {}, got {:?}", expected, other),
+        }
+    }
+
+    #[test]
+    fn rejects_nonfinite_bsm_prices() {
+        let base = BsmParams::atm_one_year(100.0, 0.05, 0.20);
+        for vol in [0.0, 0.20] {
+            let negative_rate = BsmParams {
+                rate: -1000.0,
+                vol,
+                ..base
+            };
+            let negative_yield = BsmParams {
+                dividend_yield: -1000.0,
+                vol,
+                ..base
+            };
+            for p in [negative_rate, negative_yield] {
+                for option in [OptionType::Call, OptionType::Put] {
+                    // The zero-volatility put is still finite and deep out of the money here.
+                    if p.vol == 0.0 && p.dividend_yield == -1000.0 && option == OptionType::Put {
+                        assert_eq!(bsm_price(p, option).unwrap(), 0.0);
+                        continue;
+                    }
+                    assert_nonfinite(bsm_price(p, option), "bsm_price");
+                    let validated = ValidatedBsm::new(p).unwrap();
+                    assert_nonfinite(validated.price(option), "bsm_price");
+                    let state = crate::derivatives::BsmState::new(p, option).unwrap();
+                    assert_nonfinite(state.price(), "bsm_price");
+                }
+                assert_nonfinite(put_call_parity_residual(p), "bsm_price");
+            }
+        }
+    }
+
+    #[test]
+    fn rejects_nonfinite_bsm_greeks_with_finite_prices() {
+        let tiny = BsmParams::atm_one_year(1e-320, 0.0, 0.20);
+        let long = BsmParams {
+            time_years: 1e308,
+            ..BsmParams::atm_one_year(100.0, 0.05, 0.20)
+        };
+        let zero_vol_tiny = BsmParams::atm_one_year(1e-320, 0.0, 0.0);
+        for option in [OptionType::Call, OptionType::Put] {
+            for (p, field) in [
+                (tiny, "bsm_greeks.gamma"),
+                (long, "bsm_greeks.rho"),
+                (zero_vol_tiny, "bsm_greeks.delta"),
+            ] {
+                assert!(bsm_price(p, option).unwrap().is_finite());
+                assert_nonfinite(bsm_greeks(p, option), field);
+                assert_nonfinite(ValidatedBsm::new(p).unwrap().greeks(option), field);
+                let state = crate::derivatives::BsmState::new(p, option).unwrap();
+                assert_nonfinite(state.greeks(), field);
+                assert_nonfinite(bsm_solution(p, option), field);
+            }
+        }
+    }
+
+    #[test]
+    fn rejects_nonfinite_bsm_cross_greeks() {
+        let p = BsmParams {
+            time_years: 1e-320,
+            ..BsmParams::atm_one_year(100.0, 0.05, 0.20)
+        };
+        for option in [OptionType::Call, OptionType::Put] {
+            let field = "bsm_cross_greeks.charm";
+            assert!(bsm_price(p, option).unwrap().is_finite());
+            assert!(bsm_greeks(p, option).is_ok());
+            assert_nonfinite(bsm_cross_greeks(p, option), field);
+            assert_nonfinite(ValidatedBsm::new(p).unwrap().cross_greeks(option), field);
+            let state = crate::derivatives::BsmState::new(p, option).unwrap();
+            assert_nonfinite(state.cross_greeks(), field);
+            assert_nonfinite(bsm_solution(p, option), field);
+        }
+    }
+
+    #[test]
+    fn keeps_finite_bsm_limiting_cases() {
+        let base = BsmParams::atm_one_year(110.0, 0.05, 0.20);
+        for p in [
+            BsmParams {
+                time_years: 0.0,
+                rate: -1000.0,
+                dividend_yield: -1000.0,
+                spot: 120.0,
+                ..base
+            },
+            BsmParams {
+                vol: 0.0,
+                spot: 120.0,
+                ..base
+            },
+            BsmParams {
+                rate: 1000.0,
+                ..base
+            },
+            BsmParams {
+                rate: -0.01,
+                dividend_yield: -0.02,
+                ..base
+            },
+        ] {
+            for option in [OptionType::Call, OptionType::Put] {
+                assert_eq!(
+                    bsm_price(p, option).unwrap().to_bits(),
+                    price_unchecked(p, option).to_bits()
+                );
+                let g = bsm_greeks(p, option).unwrap();
+                assert_eq!(g, greeks_unchecked(p, option));
+                let x = bsm_cross_greeks(p, option).unwrap();
+                assert_eq!(x, cross_greeks_unchecked(p, option));
+                let sol = bsm_solution(p, option).unwrap();
+                assert_eq!(sol.terms, bsm_terms(p).unwrap());
+            }
+        }
+        let expired = BsmParams {
+            spot: 120.0,
+            time_years: 0.0,
+            ..base
+        };
+        assert_eq!(bsm_terms(expired).unwrap().d1, f64::INFINITY);
+
+        // Invalid inputs retain their original validation errors.
+        let invalid = BsmParams {
+            spot: f64::INFINITY,
+            ..base
+        };
+        assert_nonfinite(bsm_price(invalid, OptionType::Call), "spot");
+        assert_nonfinite(bsm_greeks(invalid, OptionType::Call), "spot");
+        assert_nonfinite(bsm_cross_greeks(invalid, OptionType::Call), "spot");
+    }
+
+    #[test]
+    fn implied_vol_keeps_internal_evaluations() {
+        let p = BsmParams::atm_one_year(1e-320, 0.0, 0.20);
+        let vega = vega_raw(p, OptionType::Call).unwrap();
+        assert!(vega.is_finite() && vega > 0.0);
+        assert_eq!(vega, greeks_unchecked(p, OptionType::Call).vega);
+
+        let market = price_unchecked(p, OptionType::Call);
+        assert_eq!(
+            crate::derivatives::bsm_implied_vol(p, OptionType::Call, market).unwrap(),
+            0.25
+        );
     }
 }
