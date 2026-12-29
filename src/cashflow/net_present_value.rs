@@ -218,6 +218,26 @@ where
 /// // sum of the above:            -$127.80 (net present value)
 ///
 /// ```
+///
+/// # Errors
+/// Returns [`FinanceError::InvalidRate`] if any rate is less than `-1.0`, or if a nonzero
+/// cashflow is discounted at a rate of `-1.0` (-100%). At `-1.0`, periodic compounding eliminates
+/// the entire value, so the cashflow cannot be discounted back to the present.
+/// Returns [`FinanceError::EmptyInput`] if `rates` or `cashflows` is empty,
+/// [`FinanceError::InvalidCashflow`] for an invalid cashflow schedule,
+/// [`FinanceError::ZeroValue`] for a zero or subnormal future cashflow, and
+/// [`FinanceError::NonFinite`] for non-finite inputs or a non-finite discounted cashflow.
+///
+/// # Examples
+/// ```
+/// use finance_solution::{net_present_value_schedule, FinanceError};
+///
+/// let npv = net_present_value_schedule(&[0.10], &[-100.0, 110.0]).unwrap();
+/// assert!(npv.abs() < 1e-9);
+///
+/// let err = net_present_value_schedule(&[-1.0], &[-100.0, 110.0]).unwrap_err();
+/// assert_eq!(err, FinanceError::InvalidRate { rate: -1.0 });
+/// ```
 pub fn net_present_value_schedule<C>(rates: &[f64], cashflows: &[C]) -> crate::FinanceResult<f64>
 where
     C: Into<f64> + Copy,
@@ -386,6 +406,26 @@ where
 /// 1       0.0340       290.1354      300.0000         -709.8646
 /// 2       0.0340       374.1269      400.0000         -335.7377
 /// 3       0.0340       452.2810      500.0000          116.5433
+/// ```
+///
+/// # Errors
+/// Returns [`FinanceError::InvalidRate`] if any rate is less than `-1.0`, or if a nonzero
+/// cashflow is discounted at a rate of `-1.0` (-100%). At `-1.0`, periodic compounding eliminates
+/// the entire value, so the cashflow cannot be discounted back to the present.
+/// Returns [`FinanceError::EmptyInput`] if `rates` or `cashflows` is empty,
+/// [`FinanceError::InvalidCashflow`] for an invalid cashflow schedule,
+/// [`FinanceError::ZeroValue`] for a zero or subnormal future cashflow, and
+/// [`FinanceError::NonFinite`] for non-finite inputs or a non-finite discounted cashflow.
+///
+/// # Examples
+/// ```
+/// use finance_solution::{net_present_value_schedule_solution, FinanceError};
+///
+/// let npv = net_present_value_schedule_solution(&[0.10], &[-100.0, 110.0]).unwrap().npv();
+/// assert!(npv.abs() < 1e-9);
+///
+/// let err = net_present_value_schedule_solution(&[-1.0], &[-100.0, 110.0]).unwrap_err();
+/// assert_eq!(err, FinanceError::InvalidRate { rate: -1.0 });
 /// ```
 pub fn net_present_value_schedule_solution<C>(
     rates: &[f64],
