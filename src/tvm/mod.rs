@@ -614,46 +614,117 @@ impl TvmSolution {
     /// or quarterly but then is affected less and less as we compound more frequently:
     ///
     /// <img src="http://i.upmath.me/svg/%24%24%5Cbegin%7Btikzpicture%7D%5Bscale%3D1.0544%5D%0A%5Cbegin%7Baxis%7D%5Baxis%20line%20style%3Dgray%2C%0A%09samples%3D12%2C%0A%09width%3D9.0cm%2Cheight%3D6.4cm%2C%0A%09xmin%3D0%2C%20xmax%3D12%2C%0A%09ymin%3D80.5%2C%20ymax%3D84.5%2C%0A%09restrict%20y%20to%20domain%3D0%3A1000%2C%0A%09ytick%3D%7B81%2C%2082%2C%2083%2C%2084%7D%2C%0A%09xtick%3D%7B1%2C2%2C3%2C4%2C5%2C6%2C7%2C8%2C9%2C10%2C11%2C12%7D%2C%0A%09axis%20x%20line%3Dcenter%2C%0A%09axis%20y%20line%3Dcenter%2C%0A%09xlabel%3D%24n%24%2Cylabel%3D%24pv%24%5D%0A%5Caddplot%5Bblue%2Cdomain%3D1%3A12%2Csemithick%2C%20only%20marks%5D%7B100%2F((1%2B(0.2%2Fx))%5Ex)%7D%3B%0A%5Caddplot%5Bblack%2Cdomain%3D1%3A12%2C%20thick%5D%7B100%2F(e%5E(0.2))%7D%3B%0A%5Caddplot%5B%5D%20coordinates%20%7B(2.3%2C81.53)%7D%20node%7B%24pv%3D%7B100%20%5Cover%20e%5E%7B0.2%7D%7D%24%7D%3B%0A%5Caddplot%5Bblue%5D%20coordinates%20%7B(4.5%2C82.8)%7D%20node%7B%24pv%3D%7B100%20%5Cover%20(1%2B%7B0.2%20%5Cover%20n%7D)%5En%7D%24%7D%3B%0A%5Cpath%20(axis%20cs%3A0%2C83)%20node%20%5Banchor%3Dnorth%20west%2Cyshift%3D-0.07cm%5D%3B%0A%5Cend%7Baxis%7D%0A%5Cend%7Btikzpicture%7D%24%24" />
+    /// # Panics
+    /// Panics if any requested scenario fails, for example when a compounding period is `0` or a
+    /// rescaled rate is out of range. Use [`TvmSolution::present_value_vary_compounding_periods_checked`] to receive these failures
+    /// as errors.
+    ///
     pub fn present_value_vary_compounding_periods(
         &self,
         compounding_periods: &[u32],
         include_continuous_compounding: bool,
     ) -> ScenarioList {
+        self.present_value_vary_compounding_periods_checked(
+            compounding_periods,
+            include_continuous_compounding,
+        )
+        .expect("validated TvmSolution inputs")
+    }
+
+    /// Returns the same present-value scenarios as
+    /// [`TvmSolution::present_value_vary_compounding_periods`], or the first discounting error.
+    ///
+    /// The stored total rate is `self.rate() * self.fractional_periods()`. For each entry `n` in
+    /// `compounding_periods`, this method discounts [`TvmSolution::future_value`] over `n` periods
+    /// at the periodic rate `total rate / n`, using the solution's compounding mode. Results keep
+    /// the input order, including duplicate entries. An empty list returns an empty
+    /// [`ScenarioList`], unless a continuous scenario is requested.
+    ///
+    /// The original solution being valid does not guarantee that every rescaled scenario is valid.
+    /// Unlike the original method, which panics in that case, this method returns the error and
+    /// never returns a partial list.
+    ///
+    /// # Arguments
+    /// * `compounding_periods` - The compounding periods to include, in the order they should
+    ///   appear. Each must be nonzero.
+    /// * `include_continuous_compounding` - If `true`, appends a final continuously compounded
+    ///   scenario whose input is recorded as `f64::INFINITY`.
+    ///
+    /// # Errors
+    /// Returns the first error from [`present_value`](./fn.present_value.html), checking `compounding_periods` in order and
+    /// then the optional continuous scenario:
+    /// * [`FinanceError::NonFinite`] if a rescaled rate is NaN or infinite (which occurs when a
+    ///   compounding period is `0`), or if the discounted present value is not finite.
+    /// * [`FinanceError::InvalidRate`] if a rescaled rate is outside the allowed domain, for
+    ///   example less than `-1.0`.
+    /// * [`FinanceError::ZeroValue`] if the future value is zero or subnormal and at least one
+    ///   scenario is evaluated.
+    ///
+    /// # Examples
+    /// ```
+    /// use finance_solution::{future_value_solution, present_value, FinanceError, FinanceResult};
+    ///
+    /// # fn main() -> FinanceResult<()> {
+    /// let solution = future_value_solution(0.20, 1, -100.0, false)?;
+    /// let scenarios = solution.present_value_vary_compounding_periods_checked(&[1, 12], true)?;
+    /// assert_eq!(scenarios.entries.len(), 3);
+    /// assert_eq!(scenarios.entries[0].input, 1.0);
+    /// assert!((scenarios.entries[0].output + 100.0).abs() < 1e-10);
+    /// assert_eq!(scenarios.entries[1].output, present_value(0.20 / 12.0, 12, solution.future_value(), false)?);
+    /// assert_eq!(scenarios.entries[2].input, f64::INFINITY);
+    ///
+    /// // Losing 50% in each of four periods is valid, but consolidating it into one period
+    /// // produces a rescaled rate of -200%, which cannot be used for discounting.
+    /// let declining = future_value_solution(-0.5, 4, -1000.0, false)?;
+    /// assert_eq!(
+    ///     declining.present_value_vary_compounding_periods_checked(&[4, 1], false).unwrap_err(),
+    ///     FinanceError::InvalidRate { rate: -2.0 }
+    /// );
+    ///
+    /// // Zero compounding periods divide by zero.
+    /// assert!(matches!(
+    ///     solution.present_value_vary_compounding_periods_checked(&[0], false),
+    ///     Err(FinanceError::NonFinite { field: "rate", .. })
+    /// ));
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn present_value_vary_compounding_periods_checked(
+        &self,
+        compounding_periods: &[u32],
+        include_continuous_compounding: bool,
+    ) -> FinanceResult<ScenarioList> {
         let rate_for_single_period = self.rate * self.fractional_periods;
-        let mut entries = vec![];
-        for periods in compounding_periods {
-            let rate = rate_for_single_period / *periods as f64;
-            // Solution rates/values are already validated; unwrap is an internal invariant.
-            let present_value = present_value_internal(
-                rate,
-                *periods as f64,
-                self.future_value,
+        let amount = self.future_value;
+        let mut entries = Vec::with_capacity(
+            compounding_periods.len() + usize::from(include_continuous_compounding),
+        );
+        for &periods in compounding_periods {
+            let periods = periods as f64;
+            let value = present_value_internal(
+                rate_for_single_period / periods,
+                periods,
+                amount,
                 self.continuous_compounding,
-            )
-            .expect("validated TvmSolution inputs");
-            entries.push((*periods as f64, present_value));
+            )?;
+            entries.push((periods, value));
         }
         if include_continuous_compounding {
-            let rate = rate_for_single_period;
-            let periods = 1;
-            let continuous_compounding = true;
-            let present_value = present_value_internal(
-                rate,
-                periods as f64,
-                self.future_value,
-                continuous_compounding,
-            )
-            .expect("validated TvmSolution inputs");
-            entries.push((f64::INFINITY, present_value));
+            let value = present_value_internal(rate_for_single_period, 1.0, amount, true)?;
+            entries.push((f64::INFINITY, value));
         }
 
-        let setup = format!("Compare present values with different compounding periods where the rate is {} and the future value is {}.", format_rate(rate_for_single_period), format_float(self.future_value));
-        ScenarioList::new(
+        let setup = format!(
+            "Compare present values with different compounding periods where the rate is {} and the future value is {}.",
+            format_rate(rate_for_single_period),
+            format_float(amount)
+        );
+        Ok(ScenarioList::new(
             setup,
             TvmVariable::Periods,
             TvmVariable::PresentValue,
             entries,
-        )
+        ))
     }
 
     /// Returns a struct with a set of what-if scenarios for the future value of an investment given
@@ -744,46 +815,105 @@ impl TvmSolution {
     /// compounding periods for clarity:
     ///
     /// <img src="http://i.upmath.me/svg/%24%24%5Cbegin%7Btikzpicture%7D%5Bscale%3D1.0544%5D%5Csmall%0A%5Cbegin%7Baxis%7D%5Baxis%20line%20style%3Dgray%2C%0A%09samples%3D12%2C%0A%09width%3D9.0cm%2Cheight%3D6.4cm%2C%0A%09xmin%3D0%2C%20xmax%3D12%2C%0A%09ymin%3D119%2C%20ymax%3D123%2C%0A%09restrict%20y%20to%20domain%3D0%3A1000%2C%0A%09ytick%3D%7B120%2C%20121%2C%20122%7D%2C%0A%09xtick%3D%7B1%2C2%2C3%2C4%2C5%2C6%2C7%2C8%2C9%2C10%2C11%2C12%7D%2C%0A%09axis%20x%20line%3Dcenter%2C%0A%09axis%20y%20line%3Dcenter%2C%0A%09xlabel%3D%24n%24%2Cylabel%3D%24fv%24%5D%0A%5Caddplot%5Bblue%2Cdomain%3D1%3A12%2Cthick%2C%20only%20marks%5D%7B100*((1%2B(0.2%2Fx))%5Ex)%7D%3B%0A%5Caddplot%5Bblack%2Cdomain%3D1%3A12%2Cthick%5D%7B100*(e%5E(0.2))%7D%3B%0A%5Caddplot%5B%5D%20coordinates%20%7B(2.5%2C122.4)%7D%20node%7B%24fv%3D100e%5E%7B0.2%7D%24%7D%3B%0A%5Caddplot%5Bblue%5D%20coordinates%20%7B(4.8%2C120.7)%7D%20node%7B%24fv%3D100(1%2B%7B0.2%20%5Cover%20n%7D)%5En%24%7D%3B%0A%5Cpath%20(axis%20cs%3A0%2C122)%20node%20%5Banchor%3Dnorth%20west%2Cyshift%3D-0.07cm%5D%3B%0A%5Cend%7Baxis%7D%0A%5Cend%7Btikzpicture%7D%24%24" />
+    /// # Panics
+    /// Panics if any requested scenario fails, for example when a compounding period is `0` or a
+    /// rescaled rate is out of range. Use [`TvmSolution::future_value_vary_compounding_periods_checked`] to receive these failures
+    /// as errors.
+    ///
     pub fn future_value_vary_compounding_periods(
         &self,
         compounding_periods: &[u32],
         include_continuous_compounding: bool,
     ) -> ScenarioList {
+        self.future_value_vary_compounding_periods_checked(
+            compounding_periods,
+            include_continuous_compounding,
+        )
+        .expect("validated TvmSolution inputs")
+    }
+
+    /// Returns the same future-value scenarios as
+    /// [`TvmSolution::future_value_vary_compounding_periods`], or the first compounding error.
+    ///
+    /// The stored total rate is `self.rate() * self.fractional_periods()`. For each entry `n` in
+    /// `compounding_periods`, this method grows [`TvmSolution::present_value`] over `n` periods
+    /// at the periodic rate `total rate / n`, using the solution's compounding mode. Results keep
+    /// the input order, including duplicate entries. An empty list returns an empty
+    /// [`ScenarioList`], unless a continuous scenario is requested.
+    ///
+    /// Unlike the original method, which panics when a rescaled scenario fails, this method
+    /// returns the error and never returns a partial list.
+    ///
+    /// # Arguments
+    /// * `compounding_periods` - The compounding periods to include, in the order they should
+    ///   appear. Each must be nonzero.
+    /// * `include_continuous_compounding` - If `true`, appends a final continuously compounded
+    ///   scenario whose input is recorded as `f64::INFINITY`.
+    ///
+    /// # Errors
+    /// Returns the first error from [`future_value`](./fn.future_value.html), checking `compounding_periods` in order and
+    /// then the optional continuous scenario:
+    /// * [`FinanceError::NonFinite`] if a rescaled rate is NaN or infinite (which occurs when a
+    ///   compounding period is `0`), or if the compounded future value is not finite.
+    /// * [`FinanceError::InvalidRate`] if a rescaled rate is less than `-1.0`.
+    ///
+    /// # Examples
+    /// ```
+    /// use finance_solution::{future_value_solution, FinanceError, FinanceResult};
+    ///
+    /// # fn main() -> FinanceResult<()> {
+    /// let solution = future_value_solution(0.05, 4, -100.0, false)?;
+    /// let scenarios = solution.future_value_vary_compounding_periods_checked(&[1, 4], true)?;
+    /// assert_eq!(scenarios.entries.len(), 3);
+    /// assert!((scenarios.entries[0].output - 120.0).abs() < 1e-10);
+    /// assert_eq!(scenarios.entries[2].input, f64::INFINITY);
+    ///
+    /// // The periodic future value is finite, but the continuous scenario overflows.
+    /// let high = future_value_solution(100.0, 10, -1000.0, false)?;
+    /// assert!(high.future_value_vary_compounding_periods_checked(&[10], false).is_ok());
+    /// assert!(matches!(
+    ///     high.future_value_vary_compounding_periods_checked(&[10], true),
+    ///     Err(FinanceError::NonFinite { field: "future_value", .. })
+    /// ));
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn future_value_vary_compounding_periods_checked(
+        &self,
+        compounding_periods: &[u32],
+        include_continuous_compounding: bool,
+    ) -> FinanceResult<ScenarioList> {
         let rate_for_single_period = self.rate * self.fractional_periods;
-        let mut entries = vec![];
-        for periods in compounding_periods {
-            let rate = rate_for_single_period / *periods as f64;
-            // Solution rates/values are already validated; unwrap is an internal invariant.
-            let future_value = future_value_internal(
-                rate,
-                *periods as f64,
-                self.present_value,
+        let amount = self.present_value;
+        let mut entries = Vec::with_capacity(
+            compounding_periods.len() + usize::from(include_continuous_compounding),
+        );
+        for &periods in compounding_periods {
+            let periods = periods as f64;
+            let value = future_value_internal(
+                rate_for_single_period / periods,
+                periods,
+                amount,
                 self.continuous_compounding,
-            )
-            .expect("validated TvmSolution inputs");
-            entries.push((*periods as f64, future_value));
+            )?;
+            entries.push((periods, value));
         }
         if include_continuous_compounding {
-            let rate = rate_for_single_period;
-            let periods = 1;
-            let continuous_compounding = true;
-            let future_value = future_value_internal(
-                rate,
-                periods as f64,
-                self.present_value,
-                continuous_compounding,
-            )
-            .expect("validated TvmSolution inputs");
-            entries.push((f64::INFINITY, future_value));
+            let value = future_value_internal(rate_for_single_period, 1.0, amount, true)?;
+            entries.push((f64::INFINITY, value));
         }
 
-        let setup = format!("Compare future values with different compounding periods where the rate is {} and the present value is {}.", format_rate(rate_for_single_period), format_float(self.present_value));
-        ScenarioList::new(
+        let setup = format!(
+            "Compare future values with different compounding periods where the rate is {} and the present value is {}.",
+            format_rate(rate_for_single_period),
+            format_float(amount)
+        );
+        Ok(ScenarioList::new(
             setup,
             TvmVariable::Periods,
             TvmVariable::FutureValue,
             entries,
-        )
+        ))
     }
 
     pub fn print_ab_comparison(&self, other: &TvmSolution) {
