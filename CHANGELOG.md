@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- CRR `crr_price`, `crr_greeks`, `crr_solution`, and their `ValidatedCrr` wrappers reject NaN or infinite computed prices and Greeks
+
 ### Planned (later)
 
 - BAW / other American approximations
