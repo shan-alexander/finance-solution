@@ -224,11 +224,8 @@ pub fn apr_continuous(apr: f64) -> FinanceResult<ConvertRateSolution> {
     )?;
     // formula: e^apr - 1
     let e: f64 = 2.71828182845904;
-    let ear: f64 = if apr < 0.0 {
-        (e.powf(apr.abs()) - 1_f64) * -1_f64
-    } else {
-        e.powf(apr) - 1_f64
-    };
+    // EAR = e^APR - 1 for negative as well as positive rates.
+    let ear: f64 = e.powf(apr) - 1_f64;
     let epr = 0.0; // epr cannot exist for infinite periods
     let apr_in_percent = format!("{:.4}%", apr * 100.);
     let epr_in_percent = "NaN".to_string();
@@ -263,11 +260,8 @@ pub fn ear_continuous(ear: f64) -> FinanceResult<ConvertRateSolution> {
         compounding_periods_in_year,
         ConvertRateVariable::EarContinuous,
     )?;
-    let apr: f64 = if ear < 0.0 {
-        (ear.abs() + 1_f64).ln() * -1_f64
-    } else {
-        (ear + 1_f64).ln()
-    };
+    // APR = ln(1 + EAR) for negative as well as positive rates.
+    let apr: f64 = (ear + 1_f64).ln();
     let epr = 0.0;
     let apr_in_percent = format!("{:.4}%", apr * 100.);
     let epr_in_percent = "NaN".to_string();
@@ -991,5 +985,31 @@ mod tests {
         assert!(apr(0.05, 0).is_err());
         assert!(ear(-1.5, 12).is_err());
         assert!(epr(-1.0, 12).is_err());
+    }
+
+    #[test]
+    fn test_continuous_conversion_negative_rates() {
+        // Continuous compounding: EAR = e^APR - 1 and APR = ln(1 + EAR), for negative rates too.
+        for apr in [-0.5, -0.05, -0.01, -0.001] {
+            let ear = apr_continuous(apr).unwrap().ear();
+            let expected = apr.exp() - 1.0;
+            assert!(
+                (ear - expected).abs() < 1e-12,
+                "apr_continuous({apr}).ear() = {ear}, expected {expected}"
+            );
+        }
+        for ear in [-0.5, -0.05, -0.01, -0.001] {
+            let apr = ear_continuous(ear).unwrap().apr();
+            let expected = (1.0 + ear).ln();
+            assert!(
+                (apr - expected).abs() < 1e-12,
+                "ear_continuous({ear}).apr() = {apr}, expected {expected}"
+            );
+        }
+        // Positive rates keep their existing results.
+        let ear = apr_continuous(0.05).unwrap().ear();
+        assert!((ear - (0.05f64.exp() - 1.0)).abs() < 1e-12);
+        let apr = ear_continuous(0.05).unwrap().apr();
+        assert!((apr - 1.05f64.ln()).abs() < 1e-12);
     }
 }
