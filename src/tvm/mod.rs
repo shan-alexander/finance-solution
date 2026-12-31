@@ -354,14 +354,67 @@ impl TvmSolution {
     /// assert_eq!(2, filtered_series.len());
     /// ```
     pub fn series(&self) -> TvmSeries {
-        let rates = initialized_vector(self.periods as usize, self.rate);
         series_internal(
             self.calculated_field.clone(),
             self.continuous_compounding,
-            &rates,
+            PeriodRates::Uniform {
+                rate: self.rate,
+                periods: self.periods as usize,
+            },
             self.fractional_periods,
             self.present_value,
             self.future_value,
+        )
+    }
+
+    /// Returns a period-by-period [`TvmSeries`] when the solution's period count is at most
+    /// `max_periods` and the series allocation succeeds.
+    ///
+    /// Unlike [`TvmSolution::series`], which allocates unconditionally and can abort the process
+    /// on extreme period counts such as `u32::MAX`, this method enforces an explicit upper bound
+    /// and uses fallible allocation so callers can reject oversized schedules safely.
+    ///
+    /// # Arguments
+    /// * `max_periods` - Maximum number of periods allowed to materialize (the returned series
+    ///   contains `periods + 1` entries, including period `0`).
+    ///
+    /// # Errors
+    /// Returns [`FinanceError::InvalidPeriod`] if `self.periods > max_periods`, if `periods + 1`
+    /// overflows `usize`, or if reserving memory for the series fails.
+    ///
+    /// # Examples
+    /// ```
+    /// use finance_solution::{future_value_solution, FinanceError};
+    ///
+    /// let solution = future_value_solution(0.05, 3, -1_000.0, false).unwrap();
+    /// let series = solution.series_checked(100).unwrap();
+    /// assert_eq!(series.len(), 4);
+    ///
+    /// let huge = future_value_solution(0.0, u32::MAX, -1_000.0, false).unwrap();
+    /// assert!(matches!(
+    ///     huge.series_checked(10_000),
+    ///     Err(FinanceError::InvalidPeriod { .. })
+    /// ));
+    /// ```
+    pub fn series_checked(&self, max_periods: u32) -> FinanceResult<TvmSeries> {
+        if self.periods > max_periods {
+            return Err(FinanceError::InvalidPeriod {
+                period: max_periods,
+                periods: self.periods,
+                message: "period count exceeds max_periods for series materialization",
+            });
+        }
+        series_internal_checked(
+            self.calculated_field.clone(),
+            self.continuous_compounding,
+            PeriodRates::Uniform {
+                rate: self.rate,
+                periods: self.periods as usize,
+            },
+            self.fractional_periods,
+            self.present_value,
+            self.future_value,
+            max_periods,
         )
     }
 
@@ -1005,10 +1058,54 @@ impl TvmScheduleSolution {
         series_internal(
             self.calculated_field.clone(),
             false,
-            &self.rates,
+            PeriodRates::Schedule(&self.rates),
             0.0,
             self.present_value,
             self.future_value,
+        )
+    }
+
+    /// Returns a period-by-period [`TvmSeries`] when the rate schedule has at most `max_periods`
+    /// periods and the series allocation succeeds.
+    ///
+    /// # Arguments
+    /// * `max_periods` - Maximum number of periods allowed to materialize (the returned series
+    ///   contains `periods + 1` entries, including period `0`).
+    ///
+    /// # Errors
+    /// Returns [`FinanceError::InvalidPeriod`] if `self.rates.len() > max_periods as usize`, if
+    /// `periods + 1` overflows `usize`, or if reserving memory for the series fails.
+    ///
+    /// # Examples
+    /// ```
+    /// use finance_solution::{future_value_schedule_solution, FinanceError};
+    ///
+    /// let solution = future_value_schedule_solution(&[0.04, 0.05, 0.06], -1_000.0).unwrap();
+    /// let series = solution.series_checked(10).unwrap();
+    /// assert_eq!(series.len(), 4);
+    ///
+    /// assert!(matches!(
+    ///     solution.series_checked(2),
+    ///     Err(FinanceError::InvalidPeriod { .. })
+    /// ));
+    /// ```
+    pub fn series_checked(&self, max_periods: u32) -> FinanceResult<TvmSeries> {
+        let periods = self.rates.len();
+        if periods > max_periods as usize {
+            return Err(FinanceError::InvalidPeriod {
+                period: max_periods,
+                periods: u32::try_from(periods).unwrap_or(u32::MAX),
+                message: "period count exceeds max_periods for series materialization",
+            });
+        }
+        series_internal_checked(
+            self.calculated_field.clone(),
+            false,
+            PeriodRates::Schedule(&self.rates),
+            0.0,
+            self.present_value,
+            self.future_value,
+            max_periods,
         )
     }
 
@@ -1187,16 +1284,94 @@ impl Debug for TvmPeriod {
 }
 */
 
+enum PeriodRates<'a> {
+    Uniform { rate: f64, periods: usize },
+    Schedule(&'a [f64]),
+}
+
+impl PeriodRates<'_> {
+    #[inline]
+    fn len(&self) -> usize {
+        match *self {
+            Self::Uniform { periods, .. } => periods,
+            Self::Schedule(rates) => rates.len(),
+        }
+    }
+
+    #[inline]
+    fn rate_at(&self, idx: usize) -> f64 {
+        match *self {
+            Self::Uniform { rate, .. } => rate,
+            Self::Schedule(rates) => rates[idx],
+        }
+    }
+}
+
 fn series_internal(
     calculated_field: TvmVariable,
     continuous_compounding: bool,
-    rates: &[f64],
+    rates: PeriodRates<'_>,
     _fractional_periods: f64,
     present_value: f64,
     future_value: f64,
 ) -> TvmSeries {
     let periods = rates.len();
-    let mut series = vec![];
+    let mut series = Vec::with_capacity(periods.saturating_add(1));
+    fill_series(
+        &mut series,
+        calculated_field,
+        continuous_compounding,
+        rates,
+        present_value,
+        future_value,
+    );
+    TvmSeries::new(series)
+}
+
+fn series_internal_checked(
+    calculated_field: TvmVariable,
+    continuous_compounding: bool,
+    rates: PeriodRates<'_>,
+    _fractional_periods: f64,
+    present_value: f64,
+    future_value: f64,
+    max_periods: u32,
+) -> FinanceResult<TvmSeries> {
+    let periods = rates.len();
+    let periods_u32 = u32::try_from(periods).unwrap_or(u32::MAX);
+    let total_entries = periods.checked_add(1).ok_or(FinanceError::InvalidPeriod {
+        period: max_periods,
+        periods: periods_u32,
+        message: "series length overflows usize",
+    })?;
+    let mut series = Vec::new();
+    series
+        .try_reserve_exact(total_entries)
+        .map_err(|_| FinanceError::InvalidPeriod {
+            period: max_periods,
+            periods: periods_u32,
+            message: "failed to allocate memory for series",
+        })?;
+    fill_series(
+        &mut series,
+        calculated_field,
+        continuous_compounding,
+        rates,
+        present_value,
+        future_value,
+    );
+    Ok(TvmSeries::new(series))
+}
+
+fn fill_series(
+    series: &mut Vec<TvmPeriod>,
+    calculated_field: TvmVariable,
+    continuous_compounding: bool,
+    rates: PeriodRates<'_>,
+    present_value: f64,
+    future_value: f64,
+) {
+    let periods = rates.len();
     if calculated_field.is_present_value() {
         // next_value refers to the value of the period following the current one in the loop.
         let mut next_value = None;
@@ -1206,7 +1381,11 @@ fn series_internal(
         // except for the last period which simply has the future value. We'll have a period 0
         // representing the present value.
         for period in (0..=periods).rev() {
-            let one_rate = if period == 0 { 0.0 } else { rates[period - 1] };
+            let one_rate = if period == 0 {
+                0.0
+            } else {
+                rates.rate_at(period - 1)
+            };
             debug_assert!(one_rate.is_finite());
             debug_assert!(one_rate >= -1.0);
 
@@ -1224,7 +1403,7 @@ fn series_internal(
                 // the value at the end of the last period. Here we're working with some period other
                 // than the last period so we calculate this period's value based on the period after
                 // it.
-                let rate_next_period = rates[period];
+                let rate_next_period = rates.rate_at(period);
                 if continuous_compounding {
                     let value = next_value.unwrap() / std::f64::consts::E.powf(rate_next_period);
                     let formula = format!(
@@ -1251,13 +1430,15 @@ fn series_internal(
             };
             debug_assert!(value.is_finite());
             next_value = Some(value);
-            // We want to end up with the periods in order so for each pass through the loop insert the
-            // current TvmPeriod at the beginning of the vector.
-            series.insert(
-                0,
-                TvmPeriod::new(period as u32, one_rate, value, &formula, symbolic_formula),
-            )
+            series.push(TvmPeriod::new(
+                period as u32,
+                one_rate,
+                value,
+                &formula,
+                symbolic_formula,
+            ));
         }
+        series.reverse();
     } else {
         // For a rate, periods, or future value calculation the the period-by-period values are
         // calculated the same way, starting with the present value and multiplying the value by
@@ -1270,7 +1451,11 @@ fn series_internal(
 
         // Add the values at each period.
         for period in 0..=periods {
-            let one_rate = if period == 0 { 0.0 } else { rates[period - 1] };
+            let one_rate = if period == 0 {
+                0.0
+            } else {
+                rates.rate_at(period - 1)
+            };
             debug_assert!(one_rate.is_finite());
             debug_assert!(one_rate >= -1.0);
 
@@ -1327,7 +1512,6 @@ fn series_internal(
             ))
         }
     }
-    TvmSeries::new(series)
 }
 
 fn round_fractional_periods(fractional_periods: f64) -> u32 {
@@ -2116,5 +2300,78 @@ mod tests {
                     .unwrap()
             );
         }
+    }
+
+    #[test]
+    fn series_checked_rejects_u32_max_periods_without_allocating() {
+        let solution = future_value_solution(0.0, u32::MAX, -1_000.0, false).unwrap();
+        let err = solution.series_checked(10_000).unwrap_err();
+        assert!(matches!(
+            err,
+            FinanceError::InvalidPeriod {
+                period: 10_000,
+                periods: u32::MAX,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn series_checked_rejects_oom_even_when_cap_is_u32_max() {
+        let solution = future_value_solution(0.0, u32::MAX, -1_000.0, false).unwrap();
+        let err = solution.series_checked(u32::MAX).unwrap_err();
+        assert!(matches!(
+            err,
+            FinanceError::InvalidPeriod {
+                period: u32::MAX,
+                periods: u32::MAX,
+                ..
+            }
+        ));
+    }
+
+    fn assert_series_eq(left: &TvmSeries, right: &TvmSeries) {
+        assert_eq!(left.len(), right.len());
+        for (a, b) in left.iter().zip(right.iter()) {
+            assert_eq!(a.period(), b.period());
+            assert_eq!(a.rate(), b.rate());
+            assert_eq!(a.value(), b.value());
+            assert_eq!(a.formula(), b.formula());
+            assert_eq!(a.symbolic_formula(), b.symbolic_formula());
+        }
+    }
+
+    #[test]
+    fn series_checked_matches_series_for_fv_and_pv() {
+        let fv = future_value_solution(0.05, 6, -1_000.0, false).unwrap();
+        assert_series_eq(&fv.series_checked(6).unwrap(), &fv.series());
+        assert!(matches!(
+            fv.series_checked(5),
+            Err(FinanceError::InvalidPeriod {
+                period: 5,
+                periods: 6,
+                ..
+            })
+        ));
+
+        let pv = present_value_solution(0.04, 5, 1_500.0, false).unwrap();
+        assert_series_eq(&pv.series_checked(5).unwrap(), &pv.series());
+
+        let pv_cont = present_value_solution(0.04, 5, 1_500.0, true).unwrap();
+        assert_series_eq(&pv_cont.series_checked(5).unwrap(), &pv_cont.series());
+    }
+
+    #[test]
+    fn schedule_series_checked_enforces_bound_and_matches_series() {
+        let sched = future_value_schedule_solution(&[0.03, 0.04, 0.05], -1_000.0).unwrap();
+        assert_series_eq(&sched.series_checked(3).unwrap(), &sched.series());
+        assert!(matches!(
+            sched.series_checked(2),
+            Err(FinanceError::InvalidPeriod {
+                period: 2,
+                periods: 3,
+                ..
+            })
+        ));
     }
 }
