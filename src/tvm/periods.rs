@@ -110,7 +110,7 @@ use super::tvm::*;
 /// would make the calculation work:
 /// * The periodic rate is less than -1.0.
 /// * The present value is zero and the future value is nonzero.
-/// * The present value is nonzero and the future value is zero, unless the rate is exactly -1.0%.
+/// * The present value is nonzero and the future value is zero, unless using simple compounding with rate `-1.0` (-100%). Under continuous compounding, `e^(r * n)` never reaches zero for any finite `n`.
 /// * The present value is negative and the future value is positive or vice versa.
 /// * The present value and future value are both negative, the future value is less than the
 /// present value, and the periodic rate is zero or negative.
@@ -199,7 +199,7 @@ where
 /// would make the calculation work:
 /// * The periodic rate is less than -1.0.
 /// * The present value is zero and the future value is nonzero.
-/// * The present value is nonzero and the future value is zero, unless the rate is exactly -1.0%.
+/// * The present value is nonzero and the future value is zero, unless using simple compounding with rate `-1.0` (-100%). Under continuous compounding, `e^(r * n)` never reaches zero for any finite `n`.
 /// * The present value is negative and the future value is positive or vice versa.
 /// * The present value and future value are both negative, the future value is less than the
 /// present value, and the periodic rate is zero or negative.
@@ -308,15 +308,20 @@ pub(crate) fn periods_internal(
     if is_approx_equal!(0.0, present_value + future_value) {
         return Ok(0.0);
     }
-    if future_value == 0.0 && rate == -1.0 {
-        return Ok(1.0);
-    }
     if present_value == 0.0 && future_value != 0.0 {
         return Err(crate::FinanceError::Unsolvable {
             message: "present value is zero and future value is nonzero; cannot solve for periods",
         });
     }
-    if present_value != 0.0 && future_value == 0.0 && rate != -1.0 {
+    if future_value == 0.0 {
+        if continuous_compounding {
+            return Err(crate::FinanceError::Unsolvable {
+                message: "future value is zero with nonzero present value under continuous compounding; cannot solve for periods",
+            });
+        }
+        if rate == -1.0 {
+            return Ok(1.0);
+        }
         return Err(crate::FinanceError::Unsolvable {
             message: "future value is zero and rate is not -100%; cannot solve for periods",
         });
@@ -405,6 +410,23 @@ mod tests {
         // The present value is positive and the future value is zero, which works only if the rate
         // is exactly -1.0%.
         assert_rounded_6(1.0, periods(-1.0, 10_000.0, 0.0, false).unwrap());
+
+        // Under continuous compounding, e^(r*n) > 0 for all finite n, so FV == 0 with nonzero PV
+        // is unsolvable even when rate == -1.0.
+        assert!(matches!(
+            periods(-1.0, -10_000.0, 0.0, true),
+            Err(FinanceError::Unsolvable { .. })
+        ));
+        assert!(matches!(
+            periods(-1.0, 10_000.0, 0.0, true),
+            Err(FinanceError::Unsolvable { .. })
+        ));
+        assert!(matches!(
+            periods_solution(-1.0, -10_000.0, 0.0, true),
+            Err(FinanceError::Unsolvable { .. })
+        ));
+        // Both PV and FV zero remains Ok(0.0) under continuous compounding.
+        assert_rounded_6(0.0, periods(-1.0, 0.0, 0.0, true).unwrap());
     }
 
     #[test]
