@@ -15,6 +15,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Further Wave B TA: StochRSI, PPO/APO, …
 - More risk / portfolio helpers as needed
 
+## [0.5.2] — 2026-12-30
+
+Correctness and hardening release on top of 0.5.1. Public math remains **Result-only**. Existing successful results are unchanged except where 0.5.1 returned a wrong or non-finite value.
+
+### Added
+
+- **`TvmSolution::series_checked` / `TvmScheduleSolution::series_checked`** — fallible, bounded series materialization (`max_periods`) so extreme period counts return `FinanceError::InvalidPeriod` instead of aborting
+- **`TvmSolution::present_value_vary_compounding_periods_checked` / `future_value_vary_compounding_periods_checked`** — fallible compounding-period scenarios; existing unchecked methods keep their output and panic behavior
+
+### Fixed
+
+- Continuous APR ↔ EAR conversion for **negative rates** (`apr_continuous`, `ear_continuous`)
+- `rate` / `periods`: `fv = 0` with `n = 0`, and continuous compounding to `fv = 0`, now return `Unsolvable` instead of a spurious `-1.0` / `1.0`
+- Rate conversions that overflow to infinity now return `FinanceError::NonFinite`
+- `periods_solution` rejects whole-period counts above `u32::MAX` instead of saturating
+- Periodic discounting at **-100%** reports `FinanceError::InvalidRate` (same classification as payment / annuity)
+- `bsm_price`, `bsm_greeks`, `bsm_cross_greeks`, and related BSM / Garman–Kohlhagen paths reject NaN or infinite computed results
+
+### Changed
+
+- CI / MSRV: committed `Cargo.lock`; Criterion dev-dependency `0.8` → `0.5` so the Rust 1.70 job can resolve
+
 ## [0.5.1] — 2026-08-12
 
 ### Changed
