@@ -179,13 +179,16 @@ fn check_inputs(rate: f64, periods: u32, fn_type: ConvertRateVariable) -> Financ
 /// Helper function to convert a quoted annual rate (APR) into all possible conversions (EAR, EPR).
 ///
 /// # Errors
-/// Returns [`FinanceError`] if `compounding_periods_in_year < 1` or `rate` is non-finite.
+/// Returns [`FinanceError`] if `compounding_periods_in_year < 1` or `rate` is non-finite, or
+/// [`FinanceError::NonFinite`] if the compounded EAR overflows to infinity.
 pub fn apr(apr: f64, compounding_periods_in_year: u32) -> FinanceResult<ConvertRateSolution> {
     check_inputs(apr, compounding_periods_in_year, ConvertRateVariable::Apr)?;
     let ear = (1_f64 + (apr / compounding_periods_in_year as f64))
         .powf(compounding_periods_in_year as f64)
         - 1_f64;
     let epr = apr / compounding_periods_in_year as f64;
+    // A very large APR can overflow the compounded EAR to +/-infinity.
+    crate::util::error::require_finite("ear", ear)?;
     let apr_in_percent = format!("{:.4}%", apr * 100.);
     let epr_in_percent = format!("{:.4}%", epr * 100.);
     let ear_in_percent = format!("{:.4}%", ear * 100.);
@@ -214,7 +217,22 @@ pub fn apr(apr: f64, compounding_periods_in_year: u32) -> FinanceResult<ConvertR
 /// Helper function to convert an APR into an EAR using continuous compounding.
 ///
 /// # Errors
-/// Returns [`FinanceError`] if `rate` is non-finite.
+/// Returns [`FinanceError`] if `rate` is non-finite, or [`FinanceError::NonFinite`] if the
+/// continuous EAR `e^apr - 1` overflows to infinity (for `apr` above about 709.78).
+///
+/// # Examples
+/// ```
+/// use finance_solution::{apr_continuous, FinanceError};
+///
+/// let ear = apr_continuous(0.05).unwrap().ear();
+/// assert!((ear - 0.051271096376024).abs() < 1e-12);
+///
+/// // e^1000 overflows, so the conversion reports an error instead of returning infinity.
+/// assert!(matches!(
+///     apr_continuous(1000.0),
+///     Err(FinanceError::NonFinite { field: "ear", .. })
+/// ));
+/// ```
 pub fn apr_continuous(apr: f64) -> FinanceResult<ConvertRateSolution> {
     let compounding_periods_in_year = 1; // not used
     check_inputs(
@@ -233,6 +251,8 @@ pub fn apr_continuous(apr: f64) -> FinanceResult<ConvertRateSolution> {
     let apr_formula = String::new();
     let epr_formula = String::new();
     let ear_formula = format!("({}^{} - 1", e, apr);
+    // e^APR overflows to infinity for APR above about 709.78.
+    crate::util::error::require_finite("ear", ear)?;
     Ok(ConvertRateSolution::new(
         ConvertRateVariable::AprContinuous,
         apr,
@@ -323,7 +343,8 @@ pub fn ear(ear: f64, compounding_periods_in_year: u32) -> FinanceResult<ConvertR
 /// floating-point drift.
 ///
 /// # Errors
-/// Returns [`FinanceError`] if periods are zero, rate is non-finite, or `epr <= -1.0`.
+/// Returns [`FinanceError`] if periods are zero, rate is non-finite, or `epr <= -1.0`, or
+/// [`FinanceError::NonFinite`] if the APR or EAR derived from `epr` overflows to infinity.
 pub fn epr(epr: f64, compounding_periods_in_year: u32) -> FinanceResult<ConvertRateSolution> {
     check_inputs(epr, compounding_periods_in_year, ConvertRateVariable::Epr)?;
     let apr = epr * compounding_periods_in_year as f64;
@@ -369,6 +390,7 @@ pub fn epr(epr: f64, compounding_periods_in_year: u32) -> FinanceResult<ConvertR
 ///
 /// # Errors
 /// * `periods` - must be a u32 value greater than 0.
+/// * [`FinanceError::NonFinite`] if the converted rate overflows to infinity (NaN or infinity).
 ///
 /// # Examples
 /// Convert annual rate to effective annual rate.
@@ -385,9 +407,11 @@ pub fn epr(epr: f64, compounding_periods_in_year: u32) -> FinanceResult<ConvertR
 /// ```
 pub fn convert_apr_to_ear(apr: f64, compounding_periods_in_year: u32) -> FinanceResult<f64> {
     check_inputs(apr, compounding_periods_in_year, ConvertRateVariable::Apr)?;
-    Ok((1_f64 + (apr / compounding_periods_in_year as f64))
+    let ear = (1_f64 + (apr / compounding_periods_in_year as f64))
         .powf(compounding_periods_in_year as f64)
-        - 1_f64)
+        - 1_f64;
+    crate::util::error::require_finite("ear", ear)?;
+    Ok(ear)
 }
 
 /// Convert an APR to EAR (effective annual rate). Returns a custom type with additional functionality and extra information available in the dbg!().
@@ -409,6 +433,7 @@ pub fn convert_apr_to_ear(apr: f64, compounding_periods_in_year: u32) -> Finance
 ///
 /// # Errors
 /// * `periods` - must be a u32 value greater than 0.
+/// * [`FinanceError::NonFinite`] if the converted rate overflows to infinity (NaN or infinity).
 ///
 /// # Example
 /// /// Convert annual rate to effective annual rate.
@@ -698,6 +723,7 @@ pub fn convert_ear_to_epr_solution(
 ///
 /// # Errors
 /// * `periods` - must be a u32 value greater than or equal to 1.
+/// * [`FinanceError::NonFinite`] if the converted rate overflows to infinity (NaN or infinity).
 ///
 /// # Example
 /// Convert a periodic rate to effective annual rate.
@@ -713,7 +739,9 @@ pub fn convert_ear_to_epr_solution(
 /// ```
 pub fn convert_epr_to_ear(epr: f64, compounding_periods_in_year: u32) -> FinanceResult<f64> {
     check_inputs(epr, compounding_periods_in_year, ConvertRateVariable::Epr)?;
-    Ok((1_f64 + epr).powf(compounding_periods_in_year as f64) - 1_f64)
+    let ear = (1_f64 + epr).powf(compounding_periods_in_year as f64) - 1_f64;
+    crate::util::error::require_finite("ear", ear)?;
+    Ok(ear)
 }
 /// Convert a periodic rate (EPR) to effective annual rate (EAR), returning a solution struct with additionality information and features.
 ///   
@@ -733,6 +761,7 @@ pub fn convert_epr_to_ear(epr: f64, compounding_periods_in_year: u32) -> Finance
 ///
 /// # Errors
 /// * `periods` - must be a u32 value greater than or equal to 1.
+/// * [`FinanceError::NonFinite`] if the converted rate overflows to infinity (NaN or infinity).
 ///
 /// # Example
 /// Convert a periodic rate to effective annual rate.
@@ -771,6 +800,7 @@ pub fn convert_epr_to_ear_solution(
 ///
 /// # Errors
 /// * `periods` - must be a u32 value greater than or equal to 1.
+/// * [`FinanceError::NonFinite`] if the converted rate overflows to infinity (NaN or infinity).
 ///
 /// # Example
 /// Convert a periodic rate to the annual rate (APR).
@@ -786,7 +816,9 @@ pub fn convert_epr_to_ear_solution(
 /// ```
 pub fn convert_epr_to_apr(epr: f64, compounding_periods_in_year: u32) -> FinanceResult<f64> {
     check_inputs(epr, compounding_periods_in_year, ConvertRateVariable::Epr)?;
-    Ok(epr * compounding_periods_in_year as f64)
+    let apr = epr * compounding_periods_in_year as f64;
+    crate::util::error::require_finite("apr", apr)?;
+    Ok(apr)
 }
 /// Convert periodic rate to APR (aka Annual rate, nominal interest rate, Annual Percentage Rate). Returns a custom solution type.
 ///
@@ -806,6 +838,7 @@ pub fn convert_epr_to_apr(epr: f64, compounding_periods_in_year: u32) -> Finance
 ///
 /// # Errors
 /// * `periods` - must be a u32 value greater than or equal to 1.
+/// * [`FinanceError::NonFinite`] if the converted rate overflows to infinity (NaN or infinity).
 ///
 /// # Example
 /// Convert a periodic rate to the annual rate (APR).
@@ -829,6 +862,53 @@ pub fn convert_epr_to_apr_solution(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_convert_rate_rejects_overflow_to_infinity() {
+        // Continuous compounding: EAR = e^APR - 1 overflows for APR above about 709.78.
+        for apr_in in [709.79, 1000.0, f64::MAX] {
+            assert!(
+                matches!(
+                    apr_continuous(apr_in),
+                    Err(FinanceError::NonFinite { field: "ear", .. })
+                ),
+                "apr_continuous({apr_in}) should reject an infinite EAR"
+            );
+        }
+        // Just below the overflow threshold the result is still finite and unchanged.
+        let ear = apr_continuous(709.78).unwrap().ear();
+        assert!(ear.is_finite() && ear > 1.0e308);
+
+        // Compounded conversions that overflow to +/-infinity are errors too.
+        assert!(matches!(
+            convert_apr_to_ear(1e300, 12),
+            Err(FinanceError::NonFinite { field: "ear", .. })
+        ));
+        assert!(matches!(
+            convert_apr_to_ear(-1e300, 3),
+            Err(FinanceError::NonFinite { field: "ear", .. })
+        ));
+        assert!(matches!(
+            convert_epr_to_ear(1e300, 12),
+            Err(FinanceError::NonFinite { field: "ear", .. })
+        ));
+        assert!(matches!(
+            convert_epr_to_apr(f64::MAX, 12),
+            Err(FinanceError::NonFinite { field: "apr", .. })
+        ));
+
+        // Solution helpers report the same overflow instead of storing infinity.
+        assert!(apr(1e300, 12).is_err());
+        assert!(convert_apr_to_ear_solution(1e300, 12).is_err());
+        assert!(epr(1e300, 12).is_err());
+        assert!(convert_epr_to_ear_solution(1e300, 12).is_err());
+        assert!(convert_epr_to_apr_solution(f64::MAX, 12).is_err());
+
+        // Ordinary inputs keep their results.
+        assert_approx_equal!(0.034535, convert_apr_to_ear(0.034, 12).unwrap());
+        assert_approx_equal!(0.4080, convert_epr_to_apr(0.034, 12).unwrap());
+        assert!(apr(0.034, 12).unwrap().ear().is_finite());
+    }
 
     #[test]
     fn test_convert_rate_apr_symmetry() {
