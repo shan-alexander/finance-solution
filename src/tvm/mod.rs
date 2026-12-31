@@ -525,6 +525,28 @@ impl TvmSolution {
         )
     }
 
+    /// Calculates the present value of this solution's future value.
+    ///
+    /// If `compounding_periods` is `Some`, the calculation uses that number of periods and
+    /// scales the stored rate accordingly. Otherwise it uses the stored rate and periods.
+    ///
+    /// # Errors
+    /// Returns [`FinanceError::InvalidRate`] if the rate is less than `-1.0`, or if it is exactly
+    /// `-1.0` with periodic compounding and a positive number of periods.
+    /// Returns [`FinanceError::ZeroValue`] if the future value is zero or subnormal, and
+    /// [`FinanceError::NonFinite`] for non-finite inputs or results.
+    ///
+    /// # Examples
+    /// ```
+    /// use finance_solution::{future_value_solution, FinanceError};
+    ///
+    /// let solution = future_value_solution(-1.0, 2, -1000.0, true).unwrap();
+    /// assert!(solution.present_value_solution(true, None).is_ok());
+    ///
+    /// // The same rate under periodic compounding wipes out the entire value.
+    /// let err = solution.present_value_solution(false, None).unwrap_err();
+    /// assert_eq!(err, FinanceError::InvalidRate { rate: -1.0 });
+    /// ```
     pub fn present_value_solution(
         &self,
         continuous_compounding: bool,

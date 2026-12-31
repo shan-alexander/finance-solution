@@ -87,6 +87,13 @@ use super::tvm::*;
 /// losing more than its full value every period. It returns an error also if the future value is zero as
 /// in this case there's no way to determine the present value.
 ///
+/// Also returns [`FinanceError::InvalidRate`] when `rate == -1.0` (-100%) with periodic
+/// compounding and a positive number of periods. The growth factor `(1 + rate)^periods` is then
+/// zero, so the present value cannot be recovered from a nonzero future value. With zero periods
+/// the present value is `-future_value`. Continuous compounding accepts `rate == -1.0`, because
+/// `e^(rate * periods)` is mathematically greater than zero; if that calculation produces a
+/// non-finite result, the call returns [`FinanceError::NonFinite`].
+///
 /// # Examples
 /// Investment that grows month by month.
 /// ```
@@ -120,7 +127,8 @@ use super::tvm::*;
 /// assert!(matches!(err, FinanceError::InvalidRate { .. }));
 /// ```
 /// # Errors
-/// Returns [`FinanceError::InvalidRate`] if `rate < -1.0`, [`FinanceError::ZeroValue`] if
+/// Returns [`FinanceError::InvalidRate`] if `rate < -1.0`, or if `rate == -1.0` with periodic
+/// compounding over a positive number of periods; [`FinanceError::ZeroValue`] if
 /// `future_value` is zero/subnormal, or [`FinanceError::NonFinite`] for non-finite values.
 ///
 /// # Examples
@@ -146,6 +154,16 @@ use super::tvm::*;
 ///     Ok(pv) => assert!(pv < 0.0),
 ///     Err(e) => panic!("{e}"),
 /// }
+/// ```
+/// Error case: a total loss cannot be discounted backwards.
+/// ```
+/// use finance_solution::{present_value, FinanceError};
+///
+/// let err = present_value(-1.0, 3, 1000.0, false).unwrap_err();
+/// assert_eq!(err, FinanceError::InvalidRate { rate: -1.0 });
+///
+/// // Without any elapsed periods, no discounting occurs.
+/// assert_eq!(present_value(-1.0, 0, 1000.0, false).unwrap(), -1000.0);
 /// ```
 pub fn present_value<T, C>(
     rate: f64,
@@ -188,6 +206,13 @@ where
 /// The call returns [`FinanceError`] if `rate` is less than -1.0 as this would mean the investment is
 /// losing more than its full value every period. It returns an error also if the future value is zero as
 /// in this case there's no way to determine the present value.
+///
+/// Also returns [`FinanceError::InvalidRate`] when `rate == -1.0` (-100%) with periodic
+/// compounding and a positive number of periods. The growth factor `(1 + rate)^periods` is then
+/// zero, so the present value cannot be recovered from a nonzero future value. With zero periods
+/// the present value is `-future_value`. Continuous compounding accepts `rate == -1.0`, because
+/// `e^(rate * periods)` is mathematically greater than zero; if that calculation produces a
+/// non-finite result, the call returns [`FinanceError::NonFinite`].
 ///
 /// # Examples
 /// Calculate a present value and examine the period-by-period values.
@@ -280,6 +305,16 @@ where
 /// let err = present_value_solution(rate, periods, future_value, false).unwrap_err();
 /// assert!(matches!(err, FinanceError::InvalidRate { .. }));
 /// ```
+/// Error case: a total loss cannot be discounted backwards.
+/// ```
+/// use finance_solution::{present_value_solution, FinanceError};
+///
+/// let err = present_value_solution(-1.0, 3, 1000.0, false).unwrap_err();
+/// assert_eq!(err, FinanceError::InvalidRate { rate: -1.0 });
+///
+/// // Without any elapsed periods, no discounting occurs.
+/// assert_eq!(present_value_solution(-1.0, 0, 1000.0, false).unwrap().present_value(), -1000.0);
+/// ```
 pub fn present_value_solution<T, C>(
     rate: f64,
     periods: u32,
@@ -314,6 +349,11 @@ where
 /// losing more than its full value every period. It returns an error also if the future value is zero as
 /// in this case there's no way to determine the present value.
 ///
+/// Also returns [`FinanceError::InvalidRate`] when any element of `rates` is `-1.0` (-100%).
+/// Periodic compounding at that rate eliminates the entire value, so discounting divides by
+/// zero and the present value cannot be recovered from a nonzero future value. An empty
+/// schedule, which has no compounding, returns `-future_value`.
+///
 /// # Examples
 /// Calculate the present value of an investment whose rates vary by year.
 /// ```
@@ -327,6 +367,16 @@ where
 /// // Calculate the present value.
 /// let present_value = finance_solution::present_value_schedule(&rates, future_value).unwrap();
 /// dbg!(&present_value);
+/// ```
+/// Error case: a total loss cannot be discounted backwards.
+/// ```
+/// use finance_solution::{present_value_schedule, FinanceError};
+///
+/// let err = present_value_schedule(&[0.05, -1.0], 1000.0).unwrap_err();
+/// assert_eq!(err, FinanceError::InvalidRate { rate: -1.0 });
+///
+/// // Without any elapsed periods, no discounting occurs.
+/// assert_eq!(present_value_schedule(&[], 1000.0).unwrap(), -1000.0);
 /// ```
 pub fn present_value_schedule<T>(rates: &[f64], future_value: T) -> crate::FinanceResult<f64>
 where
@@ -347,6 +397,9 @@ where
     }
     if present_value.is_finite() {
         Ok(present_value)
+    } else if rates.contains(&-1.0) {
+        // A periodic rate of -100% eliminates the entire value, so discounting divides by zero.
+        Err(crate::FinanceError::InvalidRate { rate: -1.0 })
     } else {
         Err(crate::FinanceError::NonFinite {
             field: "present_value",
@@ -373,6 +426,11 @@ where
 /// losing more than its full value every period. It returns an error also if the future value is zero as
 /// in this case there's no way to determine the present value.
 ///
+/// Also returns [`FinanceError::InvalidRate`] when any element of `rates` is `-1.0` (-100%).
+/// Periodic compounding at that rate eliminates the entire value, so discounting divides by
+/// zero and the present value cannot be recovered from a nonzero future value. An empty
+/// schedule, which has no compounding, returns `-future_value`.
+///
 /// # Examples
 /// Calculate the value of an investment whose rates vary by year, then view only those periods
 /// where the rate is negative.
@@ -397,6 +455,16 @@ where
 /// // Calculate the value for each period.
 /// let series = solution.series();
 /// dbg!(&series);
+/// ```
+/// Error case: a total loss cannot be discounted backwards.
+/// ```
+/// use finance_solution::{present_value_schedule_solution, FinanceError};
+///
+/// let err = present_value_schedule_solution(&[0.05, -1.0], 1000.0).unwrap_err();
+/// assert_eq!(err, FinanceError::InvalidRate { rate: -1.0 });
+///
+/// // Without any elapsed periods, no discounting occurs.
+/// assert_eq!(present_value_schedule_solution(&[], 1000.0).unwrap().present_value(), -1000.0);
 /// ```
 pub fn present_value_schedule_solution<T>(
     rates: &[f64],
@@ -442,6 +510,9 @@ pub(crate) fn present_value_internal(
     };
     if present_value.is_finite() {
         Ok(present_value)
+    } else if !continuous_compounding && rate == -1.0 && periods > 0.0 {
+        // A periodic rate of -100% eliminates the entire value, so discounting divides by zero.
+        Err(crate::FinanceError::InvalidRate { rate })
     } else {
         Err(crate::FinanceError::NonFinite {
             field: "present_value",
@@ -859,5 +930,137 @@ mod tests {
             -16834.1121960282f64,
             -16834.1121960282f64,
         );
+    }
+}
+
+#[cfg(test)]
+mod total_loss_discount_tests {
+    use crate::*;
+
+    fn assert_invalid_rate<T: std::fmt::Debug>(result: FinanceResult<T>) {
+        match result {
+            Err(FinanceError::InvalidRate { rate }) => assert_eq!(rate, -1.0),
+            other => panic!("expected InvalidRate for -1.0, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn present_value_reports_total_loss_as_invalid_rate() {
+        for periods in [1, 2, 10, 1000, u32::MAX] {
+            for fv in [1000.0, -1000.0, f64::MIN_POSITIVE, f64::MAX] {
+                assert_invalid_rate(present_value(-1.0, periods, fv, false));
+                assert_invalid_rate(present_value_solution(
+                    -1.0,
+                    periods,
+                    fv,
+                    Compounding::Periodic,
+                ));
+            }
+        }
+        let continuous = future_value_solution(-1.0, 2, -1000.0, true).unwrap();
+        assert_invalid_rate(continuous.present_value_solution(false, None));
+        assert_invalid_rate(continuous.present_value_solution(false, Some(2)));
+
+        assert_invalid_rate(present_value_internal(-1.0, 0.5, 1000.0, false));
+    }
+
+    #[test]
+    fn schedules_report_total_loss_as_invalid_rate() {
+        let schedules: [&[f64]; 5] = [
+            &[-1.0],
+            &[-1.0, 0.05],
+            &[0.05, -1.0],
+            &[-1.0, -1.0],
+            &[1e308, -1.0, 1e308],
+        ];
+        for rates in schedules {
+            for fv in [1000.0, -1000.0] {
+                assert_invalid_rate(present_value_schedule(rates, fv));
+                assert_invalid_rate(present_value_schedule_solution(rates, fv));
+            }
+        }
+    }
+
+    #[test]
+    fn net_present_value_schedules_report_total_loss_as_invalid_rate() {
+        let cases: [(&[f64], &[f64]); 5] = [
+            (&[-1.0], &[-1000.0, 500.0]),
+            (&[-1.0], &[-1000.0, 500.0, 600.0]),
+            (&[0.05, -1.0], &[-1000.0, 500.0]),
+            (&[0.05, -1.0], &[-1000.0, 500.0, 600.0]),
+            (&[-1.0, 0.05], &[-1000.0, -500.0, -600.0]),
+        ];
+        for (rates, cashflows) in cases {
+            assert_invalid_rate(net_present_value_schedule(rates, cashflows));
+            assert_invalid_rate(net_present_value_schedule_solution(rates, cashflows));
+        }
+    }
+
+    #[test]
+    fn payment_and_annuity_paths_report_total_loss_as_invalid_rate() {
+        for beginning in [false, true] {
+            assert_invalid_rate(payment(-1.0, 10, 1000.0, 0.0, beginning));
+            assert_invalid_rate(payment_solution(-1.0, 10, 1000.0, 0.0, beginning));
+            assert_invalid_rate(present_value_annuity(-1.0, 10, 500.0, beginning));
+            assert_invalid_rate(present_value_annuity_accumulator(
+                -1.0, 10, 500.0, beginning,
+            ));
+            assert_invalid_rate(present_value_annuity_solution(-1.0, 10, 500.0, beginning));
+        }
+        assert_invalid_rate(net_present_value(-1.0, 10, -1000.0, 500.0));
+        assert_invalid_rate(net_present_value_solution(-1.0, 10, -1000.0, 500.0));
+    }
+
+    #[test]
+    fn discounting_preserves_defined_boundary_cases_and_other_errors() {
+        for continuous in [false, true] {
+            assert_eq!(present_value(-1.0, 0, 1000.0, continuous).unwrap(), -1000.0);
+            assert_eq!(
+                present_value_solution(-1.0, 0, 1000.0, continuous)
+                    .unwrap()
+                    .present_value(),
+                -1000.0
+            );
+        }
+        let continuous = present_value(-1.0, 1, 1000.0, true).unwrap();
+        assert!((continuous + 1000.0 * std::f64::consts::E).abs() < 1e-9);
+        assert_eq!(present_value_schedule(&[], 1000.0).unwrap(), -1000.0);
+        assert_eq!(future_value(-1.0, 3, 1000.0, false).unwrap(), 0.0);
+
+        // Preserve the existing precedence of errors for invalid future values.
+        assert_eq!(
+            present_value(-1.0, 3, 0.0, false),
+            Err(FinanceError::ZeroValue {
+                field: "future_value"
+            })
+        );
+        assert_eq!(
+            present_value_schedule(&[-1.0], 0.0),
+            Err(FinanceError::ZeroValue {
+                field: "future_value"
+            })
+        );
+        assert_eq!(
+            present_value_schedule(&[-1.0, -2.0], 1000.0),
+            Err(FinanceError::InvalidRate { rate: -2.0 })
+        );
+
+        // Numerical overflow at mathematically valid rates is still a non-finite result.
+        for result in [
+            present_value(-1.0, 1000, 1000.0, true),
+            present_value(-0.99, 1000, 1000.0, false),
+            present_value_schedule(&[-0.99; 200], 1000.0),
+        ] {
+            assert!(
+                matches!(
+                    result,
+                    Err(FinanceError::NonFinite {
+                        field: "present_value",
+                        ..
+                    })
+                ),
+                "{result:?}"
+            );
+        }
     }
 }
