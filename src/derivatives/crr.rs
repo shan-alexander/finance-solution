@@ -244,30 +244,139 @@ impl ValidatedCrr {
         self.params
     }
 
+    /// Prices the option. See [`crr_price`] for errors, including non-finite computed prices.
+    ///
+    /// # Examples
+    /// ```
+    /// use finance_solution::derivatives::{CrrParams, ExerciseStyle, OptionType, ValidatedCrr};
+    /// let p = CrrParams::atm_one_year(100.0, 0.05, 0.20, 10, ExerciseStyle::European);
+    /// assert!(ValidatedCrr::new(p).unwrap().price(OptionType::Call).unwrap() > 0.0);
+    /// ```
     pub fn price(self, option_type: OptionType) -> FinanceResult<f64> {
         crr_price(self.params, option_type)
     }
 
+    /// Computes the tree Greeks. See [`crr_greeks`] for errors, including non-finite computed Greeks.
+    ///
+    /// # Examples
+    /// ```
+    /// use finance_solution::derivatives::{CrrParams, ExerciseStyle, OptionType, ValidatedCrr};
+    /// let p = CrrParams::atm_one_year(100.0, 0.05, 0.20, 10, ExerciseStyle::European);
+    /// assert!(ValidatedCrr::new(p).unwrap().greeks(OptionType::Call).unwrap().delta > 0.0);
+    /// ```
     pub fn greeks(self, option_type: OptionType) -> FinanceResult<CrrGreeks> {
         crr_greeks(self.params, option_type)
     }
 }
 
-/// CRR option price.
+/// CRR binomial price for a European or American call or put.
+///
+/// At expiry (`T = 0`) the price is the intrinsic value. With zero volatility and positive time,
+/// the price is the discounted intrinsic value of the forward.
+///
+/// # Errors
+/// Returns an error if any input is non-finite, spot or strike is not positive, time or volatility
+/// is negative, or `steps` is zero. Returns [`crate::FinanceError::Unsolvable`] if the risk-neutral
+/// probability is outside [0, 1] or the up/down factors are degenerate.
+///
+/// Returns [`crate::FinanceError::NonFinite`] with field `"crr_price"` if the computed price is
+/// NaN or infinite, for example when an extremely negative rate makes the discounted value overflow.
+///
+/// # Examples
+/// ```
+/// use finance_solution::derivatives::{crr_price, CrrParams, ExerciseStyle, OptionType};
+/// use finance_solution::FinanceError;
+///
+/// let p = CrrParams::atm_one_year(100.0, 0.05, 0.20, 100, ExerciseStyle::European);
+/// assert!((crr_price(p, OptionType::Call).unwrap() - 10.45).abs() < 0.1);
+///
+/// // Equal rates keep the risk-neutral probability valid, but discounting still overflows.
+/// let extreme = CrrParams { rate: -1000.0, dividend_yield: -1000.0, ..p };
+/// assert_eq!(
+///     crr_price(extreme, OptionType::Put),
+///     Err(FinanceError::NonFinite { field: "crr_price", value: f64::INFINITY })
+/// );
+///
+/// // At expiry the rate no longer affects the payoff.
+/// let expired = CrrParams { time_years: 0.0, spot: 90.0, ..extreme };
+/// assert_eq!(crr_price(expired, OptionType::Put).unwrap(), 10.0);
+/// ```
 pub fn crr_price(params: CrrParams, option_type: OptionType) -> FinanceResult<f64> {
     validate_crr_params(params)?;
     ensure_risk_neutral_prob(params)?;
-    Ok(price_unchecked(params, option_type).0)
+    let price = price_unchecked(params, option_type).0;
+    require_finite("crr_price", price)?;
+    Ok(price)
 }
 
 /// Tree Δ/Γ + FD vega.
+///
+/// Delta and gamma come from the tree nodes; vega is a finite difference per +1.0 absolute
+/// volatility (see [`CrrGreeks`]).
+///
+/// # Errors
+/// Returns an error if any input is non-finite, spot or strike is not positive, time or volatility
+/// is negative, or `steps` is zero. Returns [`crate::FinanceError::Unsolvable`] if the risk-neutral
+/// probability is outside [0, 1] or the up/down factors are degenerate.
+///
+/// Returns [`crate::FinanceError::NonFinite`] for the first non-finite Greek, in the order delta,
+/// gamma, vega. The error's field identifies the Greek, for example `"crr_greeks.vega"`. The price
+/// itself can still be finite in such cases; use [`crr_price`] to check the price independently.
+///
+/// # Examples
+/// ```
+/// use finance_solution::derivatives::{crr_greeks, crr_price, CrrParams, ExerciseStyle, OptionType};
+/// use finance_solution::FinanceError;
+///
+/// let p = CrrParams::atm_one_year(100.0, 0.05, 0.20, 100, ExerciseStyle::European);
+/// assert!(crr_greeks(p, OptionType::Call).unwrap().delta > 0.0);
+///
+/// // The base price is finite, but the upper volatility bump overflows the upward tree move.
+/// let extreme = CrrParams::atm_one_year(1e-300, 0.0, 705.0, 1, ExerciseStyle::European);
+/// assert!(crr_price(extreme, OptionType::Call).unwrap().is_finite());
+/// assert!(matches!(
+///     crr_greeks(extreme, OptionType::Call),
+///     Err(FinanceError::NonFinite { field: "crr_greeks.vega", .. })
+/// ));
+/// ```
 pub fn crr_greeks(params: CrrParams, option_type: OptionType) -> FinanceResult<CrrGreeks> {
     validate_crr_params(params)?;
     ensure_risk_neutral_prob(params)?;
-    Ok(greeks_unchecked(params, option_type))
+    let greeks = greeks_unchecked(params, option_type);
+    check_greeks(&greeks)?;
+    Ok(greeks)
 }
 
 /// Teaching solution; retains nodes when `steps <= 12` (readable table).
+///
+/// At extreme volatility, a captured node can have an infinite underlying value representing a
+/// limiting case even though the option's price and Greeks are finite. This function checks the
+/// resulting price and Greeks, and retains such limiting nodes.
+///
+/// # Errors
+/// Returns an error if any input is non-finite, spot or strike is not positive, time or volatility
+/// is negative, or `steps` is zero. Returns [`crate::FinanceError::Unsolvable`] if the risk-neutral
+/// probability is outside [0, 1] or the up/down factors are degenerate.
+///
+/// Returns [`crate::FinanceError::NonFinite`] if the computed price is NaN or infinite (field
+/// `"crr_price"`), or otherwise if any Greek is NaN or infinite (see [`crr_greeks`]).
+///
+/// # Examples
+/// ```
+/// use finance_solution::derivatives::{crr_solution, CrrParams, ExerciseStyle, OptionType};
+/// use finance_solution::FinanceError;
+///
+/// let p = CrrParams::atm_one_year(100.0, 0.05, 0.20, 3, ExerciseStyle::American);
+/// let sol = crr_solution(p, OptionType::Put).unwrap();
+/// assert!(sol.price > 0.0);
+/// assert!(!sol.nodes.is_empty());
+///
+/// let extreme = CrrParams { rate: -1000.0, dividend_yield: -1000.0, ..p };
+/// assert!(matches!(
+///     crr_solution(extreme, OptionType::Put),
+///     Err(FinanceError::NonFinite { field: "crr_price", value }) if value == f64::INFINITY
+/// ));
+/// ```
 pub fn crr_solution(params: CrrParams, option_type: OptionType) -> FinanceResult<CrrSolution> {
     validate_crr_params(params)?;
     ensure_risk_neutral_prob(params)?;
@@ -278,7 +387,9 @@ pub fn crr_solution(params: CrrParams, option_type: OptionType) -> FinanceResult
     } else {
         (price_unchecked(params, option_type).0, Vec::new())
     };
+    require_finite("crr_price", price)?;
     let greeks = greeks_unchecked(params, option_type);
+    check_greeks(&greeks)?;
     let style = match params.style {
         ExerciseStyle::European => "European",
         ExerciseStyle::American => "American",
@@ -446,6 +557,17 @@ fn price_unchecked(p: CrrParams, option_type: OptionType) -> (f64, (f64, f64, f6
 fn price_with_nodes(p: CrrParams, option_type: OptionType, capture: bool) -> (f64, Vec<CrrNode>) {
     let tr = tree_core_full(p, option_type, capture);
     (tr.price, tr.nodes)
+}
+
+#[inline]
+fn check_greeks(g: &CrrGreeks) -> FinanceResult<()> {
+    let finite = g.delta.is_finite() & g.gamma.is_finite() & g.vega.is_finite();
+    if finite {
+        return Ok(());
+    }
+    require_finite("crr_greeks.delta", g.delta)?;
+    require_finite("crr_greeks.gamma", g.gamma)?;
+    require_finite("crr_greeks.vega", g.vega)
 }
 
 fn greeks_unchecked(p: CrrParams, option_type: OptionType) -> CrrGreeks {
@@ -844,5 +966,157 @@ mod tests {
             ExerciseStyle::European,
         );
         assert!(crr_price(p, OptionType::Call).is_err());
+    }
+}
+
+#[cfg(test)]
+mod nonfinite_result_tests {
+    use super::*;
+
+    fn nonfinite<T: std::fmt::Debug>(result: FinanceResult<T>, expected: &str) {
+        match result {
+            Err(FinanceError::NonFinite { field, value }) => {
+                assert_eq!(field, expected);
+                assert!(!value.is_finite());
+            }
+            other => panic!("expected non-finite {expected}, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn rejects_infinite_crr_prices() {
+        for steps in [1, 2, 13] {
+            let p = CrrParams::new(
+                90.0,
+                100.0,
+                1.0,
+                -1000.0,
+                -1000.0,
+                0.2,
+                steps,
+                ExerciseStyle::European,
+            );
+            for style in [ExerciseStyle::European, ExerciseStyle::American] {
+                let p = p.with_style(style);
+                assert_eq!(
+                    crr_price(p, OptionType::Put),
+                    Err(FinanceError::NonFinite {
+                        field: "crr_price",
+                        value: f64::INFINITY
+                    })
+                );
+                nonfinite(
+                    ValidatedCrr::new(p).unwrap().price(OptionType::Put),
+                    "crr_price",
+                );
+                nonfinite(crr_solution(p, OptionType::Put), "crr_price");
+                nonfinite(crr_price(p, OptionType::Call), "crr_price");
+            }
+        }
+    }
+
+    #[test]
+    fn rejects_nan_zero_volatility_crr_prices() {
+        let p = CrrParams::new(
+            100.0,
+            100.0,
+            1.0,
+            -1000.0,
+            -1000.0,
+            0.0,
+            2,
+            ExerciseStyle::European,
+        );
+        for option_type in [OptionType::Call, OptionType::Put] {
+            let err = crr_price(p, option_type).unwrap_err();
+            assert!(matches!(
+                err,
+                FinanceError::NonFinite { field: "crr_price", value } if value.is_nan()
+            ));
+            nonfinite(crr_solution(p, option_type), "crr_price");
+        }
+    }
+
+    #[test]
+    fn rejects_nonfinite_greeks_with_finite_crr_prices() {
+        // The upper volatility bump overflows the upward tree move, but the base price is finite.
+        let p = CrrParams::new(
+            1e-300,
+            1e-300,
+            1.0,
+            0.0,
+            0.0,
+            705.0,
+            1,
+            ExerciseStyle::European,
+        );
+        assert!(crr_price(p, OptionType::Call).unwrap().is_finite());
+        nonfinite(crr_greeks(p, OptionType::Call), "crr_greeks.vega");
+        nonfinite(
+            ValidatedCrr::new(p).unwrap().greeks(OptionType::Call),
+            "crr_greeks.vega",
+        );
+
+        let q = CrrParams {
+            time_years: 1e307,
+            ..CrrParams::atm_one_year(100.0, 0.0, 1e-153, 3, ExerciseStyle::European)
+        };
+        assert!(crr_price(q, OptionType::Call).unwrap().is_finite());
+        nonfinite(crr_greeks(q, OptionType::Call), "crr_greeks.vega");
+        nonfinite(crr_solution(q, OptionType::Call), "crr_greeks.vega");
+
+        let with_many = CrrParams { steps: 13, ..q };
+        nonfinite(crr_solution(with_many, OptionType::Call), "crr_greeks.vega");
+    }
+
+    #[test]
+    fn preserves_finite_crr_limiting_cases() {
+        let extreme = CrrParams::new(
+            90.0,
+            100.0,
+            0.0,
+            -1000.0,
+            -1000.0,
+            0.2,
+            2,
+            ExerciseStyle::American,
+        );
+        assert_eq!(crr_price(extreme, OptionType::Put).unwrap(), 10.0);
+        let g = crr_greeks(extreme, OptionType::Put).unwrap();
+        assert_eq!((g.delta, g.gamma, g.vega), (-1.0, 0.0, 0.0));
+
+        let zero = CrrParams::atm_one_year(100.0, 0.0, 0.0, 2, ExerciseStyle::European);
+        assert_eq!(crr_price(zero, OptionType::Call).unwrap(), 0.0);
+
+        // Captured limiting stock values can overflow while a put's price and Greeks stay finite.
+        let high = CrrParams::atm_one_year(100.0, 0.0, 1000.0, 2, ExerciseStyle::European);
+        let sol = crr_solution(high, OptionType::Put).unwrap();
+        assert_eq!(sol.price, 100.0);
+        assert!(sol.nodes.iter().any(|n| n.stock.is_infinite()));
+
+        let p = CrrParams::atm_one_year(100.0, 0.05, 0.2, 10, ExerciseStyle::American);
+        let sol = crr_solution(p, OptionType::Put).unwrap();
+        assert_eq!(sol.price, crr_price(p, OptionType::Put).unwrap());
+        assert_eq!(sol.greeks, crr_greeks(p, OptionType::Put).unwrap());
+        assert!(sol.price.is_finite());
+    }
+    #[test]
+    fn tree_implied_vol_keeps_internal_evaluations() {
+        // The supplied volatility gives a non-finite call price, but IV searches other volatilities.
+        let p = CrrParams::new(
+            100.0,
+            100.0,
+            1.0,
+            0.0,
+            0.0,
+            1000.0,
+            2,
+            ExerciseStyle::European,
+        );
+        assert!(!price_unchecked(p, OptionType::Call).0.is_finite());
+        let base = CrrParams { vol: 0.3, ..p };
+        let market = crr_price(base, OptionType::Call).unwrap();
+        assert!((tree_implied_vol(p, OptionType::Call, market).unwrap() - 0.3).abs() < 1e-6);
+        assert!((american_implied_vol(p, OptionType::Call, market).unwrap() - 0.3).abs() < 1e-6);
     }
 }
