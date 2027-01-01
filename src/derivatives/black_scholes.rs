@@ -78,7 +78,7 @@ use crate::{columns_with_strings, print_table_locale_opt};
 /// | `delta` | ∂V/∂S (share equivalent per option) |
 /// | `gamma` | ∂²V/∂S² |
 /// | `vega` | ∂V/∂σ per **+1.0** absolute vol (not per 1%) |
-/// | `theta` | ∂V/∂T per **year** |
+/// | `theta` | calendar ∂V/∂t per **year** of clock time (typically negative for long options) |
 /// | `rho` | ∂V/∂r per +1.0 absolute rate |
 ///
 /// **Trading:** risk systems often show vega “per 1%” and theta “per day” — use the helpers
@@ -89,7 +89,7 @@ pub struct BsmGreeks {
     pub gamma: f64,
     /// Per +1.0 absolute vol (divide by 100 for “per vol point”).
     pub vega: f64,
-    /// Calendar year basis (same time unit as `time_years`).
+    /// Calendar year basis (clock time; same unit as `time_years`).
     pub theta: f64,
     pub rho: f64,
 }
@@ -120,15 +120,15 @@ impl BsmGreeks {
 /// |-------|------|
 /// | `vanna` | ∂²V/∂S∂σ = ∂Δ/∂σ (per +1.0 absolute vol) |
 /// | `volga` | ∂²V/∂σ² (per +1.0 absolute vol squared) |
-/// | `charm` | ∂Δ/∂T per **year** of calendar time to expiry |
+/// | `charm` | calendar dΔ/dt per **year** of clock time (Haug) |
 ///
 /// Use [`BsmCrossGreeks::charm_per_calendar_day`] for overnight Δ drift estimates.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BsmCrossGreeks {
     pub vanna: f64,
     pub volga: f64,
-    /// ∂Δ/∂T (time-to-expiry year basis). As one calendar day passes, Δ ≈ changes by
-    /// `−charm_per_calendar_day()` if other inputs are held fixed.
+    /// Calendar dΔ/dt (year basis). As one calendar day passes, Δ ≈ changes by
+    /// `charm_per_calendar_day()` if other inputs are held fixed.
     pub charm: f64,
 }
 
@@ -514,7 +514,7 @@ fn terms_unchecked(p: BsmParams) -> BsmTerms {
     }
 }
 
-fn price_unchecked(p: BsmParams, option_type: OptionType) -> f64 {
+pub(crate) fn price_unchecked(p: BsmParams, option_type: OptionType) -> f64 {
     if p.time_years == 0.0 {
         return match option_type {
             OptionType::Call => (p.spot - p.strike).max(0.0),
@@ -539,7 +539,7 @@ fn price_unchecked(p: BsmParams, option_type: OptionType) -> f64 {
     }
 }
 
-fn greeks_unchecked(p: BsmParams, option_type: OptionType) -> BsmGreeks {
+pub(crate) fn greeks_unchecked(p: BsmParams, option_type: OptionType) -> BsmGreeks {
     if p.time_years == 0.0 {
         let delta = match option_type {
             OptionType::Call => {

@@ -139,8 +139,6 @@
 //! Now you've learned Time-Value-of-Money problems can be
 //! solved using different rates and periods, while providing the same
 //! correct answer. And you've learned how to use this crate for rate conversions! 😊
-use log::warn;
-
 // Import needed for the function references in the Rustdoc comments.
 #[allow(unused_imports)]
 use crate::tvm_convert_rate::*;
@@ -164,15 +162,6 @@ fn check_inputs(rate: f64, periods: u32, fn_type: ConvertRateVariable) -> Financ
     if fn_type.is_epr() && rate <= -1.0 {
         return Err(FinanceError::InvalidRate { rate });
     }
-    if rate > 1.0 || rate < -1.0 {
-        warn!("You provided a rate of {}%. Are you sure?", rate * 100.0);
-    }
-    if periods > 366 {
-        warn!(
-            "You provided more than 366 compounding periods in a year (You provided {}). Are you sure?",
-            periods
-        );
-    }
     Ok(())
 }
 
@@ -183,12 +172,8 @@ fn check_inputs(rate: f64, periods: u32, fn_type: ConvertRateVariable) -> Financ
 /// [`FinanceError::NonFinite`] if the compounded EAR overflows to infinity.
 pub fn apr(apr: f64, compounding_periods_in_year: u32) -> FinanceResult<ConvertRateSolution> {
     check_inputs(apr, compounding_periods_in_year, ConvertRateVariable::Apr)?;
-    let ear = (1_f64 + (apr / compounding_periods_in_year as f64))
-        .powf(compounding_periods_in_year as f64)
-        - 1_f64;
+    let ear = convert_apr_to_ear(apr, compounding_periods_in_year)?;
     let epr = apr / compounding_periods_in_year as f64;
-    // A very large APR can overflow the compounded EAR to +/-infinity.
-    crate::util::error::require_finite("ear", ear)?;
     let apr_in_percent = format!("{:.4}%", apr * 100.);
     let epr_in_percent = format!("{:.4}%", epr * 100.);
     let ear_in_percent = format!("{:.4}%", ear * 100.);
@@ -240,17 +225,15 @@ pub fn apr_continuous(apr: f64) -> FinanceResult<ConvertRateSolution> {
         compounding_periods_in_year,
         ConvertRateVariable::AprContinuous,
     )?;
-    // formula: e^apr - 1
-    let e: f64 = 2.71828182845904;
-    // EAR = e^APR - 1 for negative as well as positive rates.
-    let ear: f64 = e.powf(apr) - 1_f64;
+    // EAR = e^APR − 1 for all finite APR, including negative rates.
+    let ear: f64 = apr.exp() - 1.0;
     let epr = 0.0; // epr cannot exist for infinite periods
     let apr_in_percent = format!("{:.4}%", apr * 100.);
     let epr_in_percent = "NaN".to_string();
     let ear_in_percent = format!("{:.4}%", ear * 100.);
     let apr_formula = String::new();
     let epr_formula = String::new();
-    let ear_formula = format!("({}^{} - 1", e, apr);
+    let ear_formula = format!("e^{apr} - 1");
     // e^APR overflows to infinity for APR above about 709.78.
     crate::util::error::require_finite("ear", ear)?;
     Ok(ConvertRateSolution::new(
@@ -280,13 +263,13 @@ pub fn ear_continuous(ear: f64) -> FinanceResult<ConvertRateSolution> {
         compounding_periods_in_year,
         ConvertRateVariable::EarContinuous,
     )?;
-    // APR = ln(1 + EAR) for negative as well as positive rates.
-    let apr: f64 = (ear + 1_f64).ln();
+    // APR = ln(1 + EAR) for EAR > −1, including negative rates.
+    let apr: f64 = (ear + 1.0).ln();
     let epr = 0.0;
     let apr_in_percent = format!("{:.4}%", apr * 100.);
     let epr_in_percent = "NaN".to_string();
     let ear_in_percent = format!("{:.4}%", ear * 100.);
-    let apr_formula = format!("(ln({} + 1)", apr);
+    let apr_formula = format!("ln(1 + {ear})");
     let epr_formula = String::new();
     let ear_formula = String::new();
     Ok(ConvertRateSolution::new(
@@ -390,6 +373,7 @@ pub fn epr(epr: f64, compounding_periods_in_year: u32) -> FinanceResult<ConvertR
 ///
 /// # Errors
 /// * `periods` - must be a u32 value greater than 0.
+/// * [`FinanceError::Unsolvable`] if `1 + APR/n < 0`, so `(1 + APR/n)^n` is not real.
 /// * [`FinanceError::NonFinite`] if the converted rate overflows to infinity (NaN or infinity).
 ///
 /// # Examples
@@ -407,9 +391,14 @@ pub fn epr(epr: f64, compounding_periods_in_year: u32) -> FinanceResult<ConvertR
 /// ```
 pub fn convert_apr_to_ear(apr: f64, compounding_periods_in_year: u32) -> FinanceResult<f64> {
     check_inputs(apr, compounding_periods_in_year, ConvertRateVariable::Apr)?;
-    let ear = (1_f64 + (apr / compounding_periods_in_year as f64))
-        .powf(compounding_periods_in_year as f64)
-        - 1_f64;
+    let n = compounding_periods_in_year as f64;
+    let base = 1.0 + apr / n;
+    if base < 0.0 {
+        return Err(FinanceError::Unsolvable {
+            message: "APR / n < -1; (1 + APR/n)^n is not real",
+        });
+    }
+    let ear = base.powf(n) - 1.0;
     crate::util::error::require_finite("ear", ear)?;
     Ok(ear)
 }
@@ -884,9 +873,14 @@ mod tests {
             convert_apr_to_ear(1e300, 12),
             Err(FinanceError::NonFinite { field: "ear", .. })
         ));
+        // 1 + APR/n < 0 is outside the real domain of (1 + APR/n)^n.
         assert!(matches!(
             convert_apr_to_ear(-1e300, 3),
-            Err(FinanceError::NonFinite { field: "ear", .. })
+            Err(FinanceError::Unsolvable { .. })
+        ));
+        assert!(matches!(
+            apr(-1e300, 3),
+            Err(FinanceError::Unsolvable { .. })
         ));
         assert!(matches!(
             convert_epr_to_ear(1e300, 12),

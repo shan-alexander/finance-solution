@@ -187,7 +187,7 @@ impl AmortizationSolution {
     /// # Errors
     /// [`FinanceError::InvalidPeriod`] if `period` is not in `1..=periods`.
     pub fn ipmt(&self, period: u32) -> FinanceResult<f64> {
-        self.period_at(period).map(|p| p.interest())
+        self.period_at(period).map(|(interest, _)| interest)
     }
 
     /// Principal portion for a 1-based period (Excel `PPMT`).
@@ -195,7 +195,7 @@ impl AmortizationSolution {
     /// # Errors
     /// [`FinanceError::InvalidPeriod`] if `period` is not in `1..=periods`.
     pub fn ppmt(&self, period: u32) -> FinanceResult<f64> {
-        self.period_at(period).map(|p| p.principal())
+        self.period_at(period).map(|(_, principal)| principal)
     }
 
     /// Cumulative interest from `start_period`..=`end_period` (1-based, inclusive).
@@ -204,12 +204,14 @@ impl AmortizationSolution {
     /// [`FinanceError::InvalidPeriod`] if the range is empty, inverted, or outside `1..=periods`.
     pub fn cumipmt(&self, start_period: u32, end_period: u32) -> FinanceResult<f64> {
         validate_range(start_period, end_period, self.periods)?;
-        let series = self.series();
-        let mut total = 0.0;
-        for p in start_period..=end_period {
-            total += series[(p - 1) as usize].interest();
-        }
-        Ok(total)
+        Ok(sum_interest(
+            self.rate,
+            self.present_value,
+            self.due_at_beginning,
+            self.payment,
+            start_period,
+            end_period,
+        ))
     }
 
     /// Cumulative principal from `start_period`..=`end_period` (1-based, inclusive).
@@ -218,15 +220,17 @@ impl AmortizationSolution {
     /// [`FinanceError::InvalidPeriod`] if the range is empty, inverted, or outside `1..=periods`.
     pub fn cumprinc(&self, start_period: u32, end_period: u32) -> FinanceResult<f64> {
         validate_range(start_period, end_period, self.periods)?;
-        let series = self.series();
-        let mut total = 0.0;
-        for p in start_period..=end_period {
-            total += series[(p - 1) as usize].principal();
-        }
-        Ok(total)
+        Ok(sum_principal(
+            self.rate,
+            self.present_value,
+            self.due_at_beginning,
+            self.payment,
+            start_period,
+            end_period,
+        ))
     }
 
-    fn period_at(&self, period: u32) -> FinanceResult<AmortizationPeriod> {
+    fn period_at(&self, period: u32) -> FinanceResult<(f64, f64)> {
         if period == 0 || period > self.periods {
             return Err(FinanceError::InvalidPeriod {
                 period,
@@ -234,7 +238,13 @@ impl AmortizationSolution {
                 message: "period must be in 1..=periods",
             });
         }
-        Ok(self.series()[(period - 1) as usize].clone())
+        Ok(interest_principal_at(
+            self.rate,
+            self.present_value,
+            self.due_at_beginning,
+            self.payment,
+            period,
+        ))
     }
 
     /// Period-by-period amortization schedule.
@@ -412,7 +422,7 @@ impl AmortizationSeries {
 }
 
 impl Deref for AmortizationSeries {
-    type Target = Vec<AmortizationPeriod>;
+    type Target = [AmortizationPeriod];
 
     fn deref(&self) -> &Self::Target {
         &self.0
@@ -783,6 +793,100 @@ fn validate_range(start_period: u32, end_period: u32, periods: u32) -> FinanceRe
         });
     }
     Ok(())
+}
+
+fn interest_principal_at(
+    rate: f64,
+    present_value: f64,
+    due_at_beginning: bool,
+    pmt: f64,
+    target: u32,
+) -> (f64, f64) {
+    let mut interest = 0.0;
+    let mut principal = 0.0;
+    walk_periods(
+        rate,
+        present_value,
+        due_at_beginning,
+        pmt,
+        target,
+        |period, i, pr| {
+            if period == target {
+                interest = i;
+                principal = pr;
+            }
+        },
+    );
+    (interest, principal)
+}
+
+fn sum_interest(
+    rate: f64,
+    present_value: f64,
+    due_at_beginning: bool,
+    pmt: f64,
+    start: u32,
+    end: u32,
+) -> f64 {
+    let mut total = 0.0;
+    walk_periods(
+        rate,
+        present_value,
+        due_at_beginning,
+        pmt,
+        end,
+        |period, i, _| {
+            if period >= start {
+                total += i;
+            }
+        },
+    );
+    total
+}
+
+fn sum_principal(
+    rate: f64,
+    present_value: f64,
+    due_at_beginning: bool,
+    pmt: f64,
+    start: u32,
+    end: u32,
+) -> f64 {
+    let mut total = 0.0;
+    walk_periods(
+        rate,
+        present_value,
+        due_at_beginning,
+        pmt,
+        end,
+        |period, _, pr| {
+            if period >= start {
+                total += pr;
+            }
+        },
+    );
+    total
+}
+
+fn walk_periods(
+    rate: f64,
+    present_value: f64,
+    due_at_beginning: bool,
+    pmt: f64,
+    until: u32,
+    mut visit: impl FnMut(u32, f64, f64),
+) {
+    let mut balance = present_value;
+    for period in 1..=until {
+        let interest = if due_at_beginning && period == 1 {
+            0.0
+        } else {
+            -balance * rate
+        };
+        let principal = pmt - interest;
+        balance += principal;
+        visit(period, interest, principal);
+    }
 }
 
 fn build_series(

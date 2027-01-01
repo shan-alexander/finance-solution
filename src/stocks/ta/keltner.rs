@@ -43,9 +43,7 @@
 //!     19  101.90  101.20  103.00   99.40  0.9000
 //! ```
 
-use crate::stocks::ta::atr::{atr, AtrParams};
-use crate::stocks::ta::common::{opt_cell, require_hlc};
-use crate::stocks::ta::moving_average::ema;
+use crate::stocks::ta::common::opt_cell;
 use crate::util::error::{require_finite, FinanceError, FinanceResult};
 use crate::util::primitives::PeriodLength;
 use crate::{columns_with_strings, print_table_locale_opt};
@@ -225,23 +223,20 @@ fn keltner_validated(
     close: &[f64],
     v: ValidatedKeltner,
 ) -> FinanceResult<KeltnerSeries> {
-    require_hlc(high, low, close)?;
     let p = v.params;
-    // Legs are already state-backed (`ema` / `atr`); compose for independent warm-up
-    // (mid or ATR may appear before both are ready for the channel).
-    let middle = ema(close, p.ema_period)?;
-    let atr_series = atr(high, low, close, AtrParams::new(p.atr_period))?;
-    let atr_vals = atr_series.atr;
+    let mut st = crate::stocks::ta::state::KeltnerState::new(p)?;
+    let bars = st.push_bars(high, low, close)?;
     let n = close.len();
+    let mut middle = vec![None; n];
     let mut upper = vec![None; n];
     let mut lower = vec![None; n];
-    for i in 0..n {
-        match (middle[i], atr_vals[i]) {
-            (Some(m), Some(a)) => {
-                upper[i] = Some(m + p.atr_mult * a);
-                lower[i] = Some(m - p.atr_mult * a);
-            }
-            _ => {}
+    let mut atr_vals = vec![None; n];
+    for (i, bar) in bars.into_iter().enumerate() {
+        if let Some(b) = bar {
+            middle[i] = Some(b.middle);
+            upper[i] = Some(b.upper);
+            lower[i] = Some(b.lower);
+            atr_vals[i] = Some(b.atr);
         }
     }
     Ok(KeltnerSeries {
@@ -266,7 +261,8 @@ mod tests {
         let close: Vec<_> = (0..n).map(|i| 11.0 + i as f64 * 0.1).collect();
         let s = keltner(&high, &low, &close, KeltnerParams::standard()).unwrap();
         assert!(s.middle[19].is_some());
-        assert!(s.atr[9].is_some());
+        assert!(s.atr[19].is_some());
+        assert!(s.upper[9].is_none()); // EMA-20 not ready; batch = stream waits for both legs
     }
 
     #[test]
@@ -278,10 +274,9 @@ mod tests {
         let kc = keltner(&high, &low, &close, KeltnerParams::standard()).unwrap();
         let a = atr(&high, &low, &close, AtrParams::period_10()).unwrap();
         for i in 0..n {
-            match (kc.atr[i], a.atr[i]) {
-                (None, None) => {}
-                (Some(x), Some(y)) => assert!((x - y).abs() < 1e-12, "i={i}"),
-                other => panic!("mismatch at {i}: {other:?}"),
+            if let Some(x) = kc.atr[i] {
+                let y = a.atr[i].expect("public ATR defined whenever Keltner ATR is");
+                assert!((x - y).abs() < 1e-12, "i={i}");
             }
         }
     }

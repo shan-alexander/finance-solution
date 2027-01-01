@@ -186,7 +186,7 @@ impl PeriodLength {
 
     /// `const` constructor for **known-valid** compile-time windows (e.g. `20` for SMA-20).
     ///
-    /// Panics in debug if `n == 0`; release builds still store `0` — prefer [`PeriodLength::new`]
+    /// Panics if `n == 0` (`assert!` is on in debug **and** release). Prefer [`PeriodLength::new`]
     /// for runtime input. For `const` presets, only pass literals `≥ 1`.
     pub const fn new_const(n: usize) -> Self {
         assert!(n >= 1, "PeriodLength::new_const requires n >= 1");

@@ -119,11 +119,15 @@ impl ValidatedBlack76 {
     }
 
     pub fn price(self, option_type: OptionType) -> FinanceResult<f64> {
-        black76_price(self.params, option_type)
+        let price = price_unchecked(self.params, option_type);
+        require_finite("black76_price", price)?;
+        Ok(price)
     }
 
     pub fn greeks(self, option_type: OptionType) -> FinanceResult<Black76Greeks> {
-        black76_greeks(self.params, option_type)
+        let greeks = greeks_unchecked(self.params, option_type);
+        check_greeks(&greeks)?;
+        Ok(greeks)
     }
 }
 
@@ -574,7 +578,7 @@ fn terms_unchecked(p: Black76Params) -> Black76Terms {
     }
 }
 
-fn price_unchecked(p: Black76Params, option_type: OptionType) -> f64 {
+pub(crate) fn price_unchecked(p: Black76Params, option_type: OptionType) -> f64 {
     if p.time_years == 0.0 {
         return match option_type {
             OptionType::Call => (p.forward - p.strike).max(0.0),
@@ -596,7 +600,7 @@ fn price_unchecked(p: Black76Params, option_type: OptionType) -> f64 {
     }
 }
 
-fn greeks_unchecked(p: Black76Params, option_type: OptionType) -> Black76Greeks {
+pub(crate) fn greeks_unchecked(p: Black76Params, option_type: OptionType) -> Black76Greeks {
     if p.time_years == 0.0 {
         let delta = match option_type {
             OptionType::Call => {
@@ -646,11 +650,13 @@ fn greeks_unchecked(p: Black76Params, option_type: OptionType) -> Black76Greeks 
                 }
             }
         };
+        // Calendar theta with F held fixed: Θ = +rV for ITM (discount unwind), 0 for OTM.
+        let theta = p.rate * price;
         return Black76Greeks {
             delta,
             gamma: 0.0,
             vega: 0.0,
-            theta: 0.0,
+            theta,
             rho: -p.time_years * price,
         };
     }
@@ -664,8 +670,8 @@ fn greeks_unchecked(p: Black76Params, option_type: OptionType) -> Black76Greeks 
     let price = price_unchecked(p, option_type);
     let rho = -p.time_years * price;
 
-    // Diffusion term shared; discount bleed −r·V with F held fixed.
-    let theta = -df * p.forward * n_d1 * p.vol / (2.0 * sqrt_t) - p.rate * price;
+    // Calendar theta with F held fixed: diffusion +rV (discount unwind as T shrinks).
+    let theta = -df * p.forward * n_d1 * p.vol / (2.0 * sqrt_t) + p.rate * price;
     let delta = match option_type {
         OptionType::Call => df * norm_cdf(t.d1),
         OptionType::Put => -df * norm_cdf(-t.d1),

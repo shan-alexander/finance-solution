@@ -152,7 +152,9 @@ impl ValidatedBsm {
 
     /// Model price for this validated snapshot.
     pub fn price(self, option_type: OptionType) -> FinanceResult<f64> {
-        crate::derivatives::black_scholes::bsm_price(self.params, option_type)
+        let price = crate::derivatives::black_scholes::price_unchecked(self.params, option_type);
+        require_finite("bsm_price", price)?;
+        Ok(price)
     }
 
     /// Model Greeks for this validated snapshot.

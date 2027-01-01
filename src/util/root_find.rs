@@ -36,7 +36,7 @@ pub fn brent_root(
     if fb == 0.0 {
         return Ok(b);
     }
-    if fa * fb > 0.0 {
+    if fa.is_sign_positive() == fb.is_sign_positive() {
         return Err(FinanceError::Unsolvable {
             message: "Brent: bracket does not change sign",
         });
@@ -51,7 +51,7 @@ pub fn brent_root(
         if fb == 0.0 {
             return Ok(b);
         }
-        if fa * fb > 0.0 {
+        if fa.is_sign_positive() == fb.is_sign_positive() {
             a = c;
             fa = fc;
             d = b - a;

@@ -238,6 +238,7 @@ fn rate_internal(
             message: "periods is zero and present + future value is nonzero; cannot solve for rate",
         });
     }
+    // (1+r)^n = 0 has the real solution r = -1 only when n ≥ 1.
     if future_value == 0.0 {
         if continuous_compounding {
             return Err(crate::FinanceError::Unsolvable {

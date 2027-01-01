@@ -4,7 +4,7 @@
 //!
 //! All public functions return [`FinanceResult`]. Empty series, zero start prices, and
 //! non-positive prices for log/CAGR paths are structured errors.
-use crate::util::error::{require_finite, FinanceError, FinanceResult};
+use crate::util::error::{require_finite, require_positive, FinanceError, FinanceResult};
 
 /// Simple return between two prices: `(p1 - p0) / p0`.
 ///
@@ -14,18 +14,13 @@ use crate::util::error::{require_finite, FinanceError, FinanceResult};
 ///
 /// assert!(simple_return(100.0, 110.0).is_ok());
 /// match simple_return(0.0, 110.0) {
-///     Err(FinanceError::ZeroValue { field }) => assert_eq!(field, "price_start"),
-///     other => panic!("expected ZeroValue, got {other:?}"),
+///     Err(FinanceError::InvalidPrice { field, .. }) => assert_eq!(field, "price_start"),
+///     other => panic!("expected InvalidPrice, got {other:?}"),
 /// }
 /// ```
 pub fn simple_return(price_start: f64, price_end: f64) -> FinanceResult<f64> {
-    require_finite("price_start", price_start)?;
-    require_finite("price_end", price_end)?;
-    if price_start == 0.0 {
-        return Err(FinanceError::ZeroValue {
-            field: "price_start",
-        });
-    }
+    require_positive("price_start", price_start)?;
+    require_positive("price_end", price_end)?;
     Ok((price_end - price_start) / price_start)
 }
 
@@ -37,20 +32,13 @@ pub fn simple_return(price_start: f64, price_end: f64) -> FinanceResult<f64> {
 ///
 /// assert!(log_return(100.0, 110.0).is_ok());
 /// match log_return(-1.0, 110.0) {
-///     Err(FinanceError::InvalidCashflow { message }) => {
-///         assert!(message.contains("positive"));
-///     }
-///     other => panic!("expected InvalidCashflow, got {other:?}"),
+///     Err(FinanceError::InvalidPrice { field, .. }) => assert_eq!(field, "price_start"),
+///     other => panic!("expected InvalidPrice, got {other:?}"),
 /// }
 /// ```
 pub fn log_return(price_start: f64, price_end: f64) -> FinanceResult<f64> {
-    require_finite("price_start", price_start)?;
-    require_finite("price_end", price_end)?;
-    if price_start <= 0.0 || price_end <= 0.0 {
-        return Err(FinanceError::InvalidCashflow {
-            message: "log_return requires strictly positive prices",
-        });
-    }
+    require_positive("price_start", price_start)?;
+    require_positive("price_end", price_end)?;
     Ok((price_end / price_start).ln())
 }
 
@@ -88,7 +76,7 @@ pub fn simple_returns(prices: &[f64]) -> FinanceResult<Vec<f64>> {
 /// assert!(log_returns(&[100.0, 110.0]).is_ok());
 /// assert!(matches!(
 ///     log_returns(&[100.0, 0.0]),
-///     Err(FinanceError::InvalidCashflow { .. })
+///     Err(FinanceError::InvalidPrice { .. })
 /// ));
 /// ```
 pub fn log_returns(prices: &[f64]) -> FinanceResult<Vec<f64>> {
@@ -167,7 +155,7 @@ pub fn mean_return(returns: &[f64]) -> FinanceResult<f64> {
 /// assert!((r - 0.25).abs() < 1e-12);
 /// assert!(matches!(
 ///     total_return(0.0, 125.0),
-///     Err(FinanceError::ZeroValue { .. })
+///     Err(FinanceError::InvalidPrice { .. })
 /// ));
 /// ```
 pub fn total_return(price_start: f64, price_end: f64) -> FinanceResult<f64> {

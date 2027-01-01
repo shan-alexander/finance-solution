@@ -322,8 +322,8 @@ mod tests {
     #[test]
     fn at_low_is_neg_100() {
         let h = [10.0, 11.0, 12.0];
-        let l = [8.0, 9.0, 10.0];
-        // Window LL = 8, HH = 12; close at LL → %R = −100
+        let l = [8.0, 9.0, 8.0];
+        // Window LL = 8, HH = 12; last close at the bar low (= window LL) → %R = −100
         let c = [9.0, 9.5, 8.0];
         let s = willr(&h, &l, &c, WillrParams::new(3)).unwrap();
         assert!((s.willr[2].unwrap() - (-100.0)).abs() < 1e-12);

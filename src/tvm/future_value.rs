@@ -85,7 +85,6 @@
 //! ```
 //! This is the same as the example in the previous section except that it uses continuous
 //! compounding.
-use log::warn;
 
 use super::tvm::*;
 
@@ -445,13 +444,6 @@ pub(crate) fn future_value_internal(
 ) -> crate::FinanceResult<f64> {
     crate::util::error::require_rate(rate)?;
     crate::util::error::require_money("present_value", present_value)?;
-    if rate.abs() > 1.0 {
-        warn!(
-            "You provided a periodic rate ({}) greater than 1. Are you sure you expect a {}% return?",
-            rate,
-            rate * 100.0
-        );
-    }
     let future_value = if continuous_compounding {
         // http://www.edmichaelreggie.com/TMVContent/rate.htm
         -present_value * std::f64::consts::E.powf(rate * periods)
@@ -510,7 +502,6 @@ pub(crate) fn future_value_solution_internal(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::initialized_vector;
 
     #[test]
     fn test_future_value_error_rate_low() {
@@ -618,7 +609,7 @@ mod tests {
         assert_approx_equal!(pv, solution.present_value());
         assert_approx_equal!(fv_manual_cont, solution.future_value());
 
-        let rates = initialized_vector(n as usize, r);
+        let rates = vec![r; n as usize];
 
         // Schedule solution.
         let solution = future_value_schedule_solution(&rates, pv).unwrap();

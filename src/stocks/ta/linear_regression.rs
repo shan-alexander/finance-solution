@@ -354,6 +354,7 @@ fn fit_ols_from_sums(n: usize, sum_y: f64, sum_xy: f64, sum_y2: f64) -> LinRegBa
 
 /// OLS on a full window `y[0..n)` with `x = 0..n-1` (tests / cold path).
 #[cfg(test)]
+#[allow(dead_code)]
 fn fit_ols(y: &[f64]) -> LinRegBar {
     let mut sum_y = 0.0;
     let mut sum_xy = 0.0;

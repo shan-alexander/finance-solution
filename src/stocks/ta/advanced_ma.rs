@@ -118,6 +118,7 @@ pub fn rma(closes: &[f64], period: usize) -> FinanceResult<Vec<Option<f64>>> {
 }
 
 pub fn rma_last(closes: &[f64], period: usize) -> FinanceResult<Option<f64>> {
+    validate_series("close", closes)?;
     let mut st = RmaState::new(period)?;
     for &c in closes {
         st.push(c)?;
@@ -196,6 +197,7 @@ pub fn dema(closes: &[f64], period: usize) -> FinanceResult<Vec<Option<f64>>> {
 }
 
 pub fn dema_last(closes: &[f64], period: usize) -> FinanceResult<Option<f64>> {
+    validate_series("close", closes)?;
     let mut st = DemaState::new(period)?;
     for &c in closes {
         st.push(c)?;
@@ -281,6 +283,7 @@ pub fn tema(closes: &[f64], period: usize) -> FinanceResult<Vec<Option<f64>>> {
 }
 
 pub fn tema_last(closes: &[f64], period: usize) -> FinanceResult<Option<f64>> {
+    validate_series("close", closes)?;
     let mut st = TemaState::new(period)?;
     for &c in closes {
         st.push(c)?;
@@ -402,13 +405,13 @@ impl KamaState {
             self.last = None;
             return Ok(None);
         }
-        let mut ordered = Vec::with_capacity(self.params.period + 1);
-        self.closes.copy_ordered(&mut ordered);
-        let n = ordered.len();
-        let change = (ordered[n - 1] - ordered[0]).abs();
+        let n = self.closes.len();
+        let change =
+            (self.closes.get_chronological(n - 1) - self.closes.get_chronological(0)).abs();
         let mut volatility = 0.0;
         for i in 1..n {
-            volatility += (ordered[i] - ordered[i - 1]).abs();
+            volatility +=
+                (self.closes.get_chronological(i) - self.closes.get_chronological(i - 1)).abs();
         }
         let er = if volatility > 0.0 {
             change / volatility
@@ -446,6 +449,7 @@ pub fn kama(closes: &[f64], params: KamaParams) -> FinanceResult<Vec<Option<f64>
 }
 
 pub fn kama_last(closes: &[f64], params: KamaParams) -> FinanceResult<Option<f64>> {
+    validate_series("close", closes)?;
     let mut st = KamaState::new(params)?;
     for &c in closes {
         st.push(c)?;

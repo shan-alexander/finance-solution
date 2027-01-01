@@ -62,8 +62,8 @@ fn checked_scenarios_report_the_first_error_in_input_order() {
 }
 
 #[test]
-fn checked_discount_scenarios_reject_zero_and_subnormal_future_values() {
-    for amount in [0.0, -0.0, 1e-320] {
+fn checked_discount_scenarios_reject_zero_future_values() {
+    for amount in [0.0, -0.0] {
         let s = future_value_solution(0.0, 1, amount, false).unwrap();
         for (periods, continuous) in [(&[1][..], false), (&[][..], true)] {
             assert_eq!(
@@ -80,6 +80,14 @@ fn checked_discount_scenarios_reject_zero_and_subnormal_future_values() {
             .entries
             .is_empty());
     }
+
+    // Subnormal future values are tiny nonzero amounts, not ZeroValue.
+    let s = future_value_solution(0.0, 1, 1e-320, false).unwrap();
+    let scenarios = s
+        .present_value_vary_compounding_periods_checked(&[1], false)
+        .unwrap();
+    assert_eq!(scenarios.entries.len(), 1);
+    assert!(scenarios.entries[0].output.is_finite());
 }
 
 #[test]
@@ -161,15 +169,16 @@ fn checked_scenarios_match_existing_methods_on_success() {
                         for (i, &n) in periods.iter().enumerate() {
                             let scaled = (rate * 2.0) / f64::from(n);
                             assert_eq!(pv.entries[i].input, f64::from(n));
+                            // n-period rows are always discrete; continuous is a separate entry.
                             assert_eq!(
                                 pv.entries[i].output.to_bits(),
-                                present_value(scaled, n, s.future_value(), continuous)
+                                present_value(scaled, n, s.future_value(), false)
                                     .unwrap()
                                     .to_bits()
                             );
                             assert_eq!(
                                 fv.entries[i].output.to_bits(),
-                                future_value(scaled, n, s.present_value(), continuous)
+                                future_value(scaled, n, s.present_value(), false)
                                     .unwrap()
                                     .to_bits()
                             );

@@ -14,6 +14,7 @@ pub(crate) struct RingF64 {
     /// Number of valid elements ≤ capacity.
     len: usize,
     sum: f64,
+    pushes_since_sync: u32,
 }
 
 impl RingF64 {
@@ -24,9 +25,11 @@ impl RingF64 {
             head: 0,
             len: 0,
             sum: 0.0,
+            pushes_since_sync: 0,
         }
     }
 
+    #[allow(dead_code)]
     pub(crate) fn capacity(&self) -> usize {
         self.buf.len()
     }
@@ -59,6 +62,26 @@ impl RingF64 {
         self.head = 0;
         self.len = 0;
         self.sum = 0.0;
+        self.pushes_since_sync = 0;
+    }
+
+    /// Chronological sample: `0` = oldest, `len-1` = newest.
+    pub(crate) fn get_chronological(&self, i: usize) -> f64 {
+        debug_assert!(i < self.len);
+        let cap = self.buf.len();
+        let start = if self.len < cap { 0 } else { self.head };
+        self.buf[(start + i) % cap]
+    }
+
+    fn resync_sum(&mut self) {
+        let cap = self.buf.len();
+        let start = if self.len < cap { 0 } else { self.head };
+        let mut s = 0.0;
+        for i in 0..self.len {
+            s += self.buf[(start + i) % cap];
+        }
+        self.sum = s;
+        self.pushes_since_sync = 0;
     }
 
     /// Push value; if full, overwrites oldest and adjusts sum.
@@ -66,7 +89,7 @@ impl RingF64 {
     /// Returns the **evicted** oldest value when the ring was already full.
     pub(crate) fn push(&mut self, value: f64) -> Option<f64> {
         let cap = self.buf.len();
-        if self.len < cap {
+        let evicted = if self.len < cap {
             self.buf[self.head] = value;
             self.sum += value;
             self.head = (self.head + 1) % cap;
@@ -78,7 +101,12 @@ impl RingF64 {
             self.buf[self.head] = value;
             self.head = (self.head + 1) % cap;
             Some(old)
+        };
+        self.pushes_since_sync += 1;
+        if self.pushes_since_sync >= 64 && self.is_full() {
+            self.resync_sum();
         }
+        evicted
     }
 
     /// Logical order oldest → newest into `out` (cleared first).
@@ -94,6 +122,7 @@ impl RingF64 {
         }
     }
 
+    #[allow(dead_code)]
     pub(crate) fn mean(&self) -> Option<f64> {
         if self.len == 0 {
             None
@@ -102,6 +131,7 @@ impl RingF64 {
         }
     }
 
+    #[allow(dead_code)]
     pub(crate) fn max(&self) -> Option<f64> {
         if self.len == 0 {
             return None;
@@ -115,6 +145,7 @@ impl RingF64 {
         Some(m)
     }
 
+    #[allow(dead_code)]
     pub(crate) fn min(&self) -> Option<f64> {
         if self.len == 0 {
             return None;
@@ -149,6 +180,7 @@ impl RingPv {
         self.vol.clear();
     }
 
+    #[allow(dead_code)]
     pub(crate) fn is_full(&self) -> bool {
         self.pv.is_full()
     }
@@ -268,6 +300,7 @@ impl SlidingMin {
         self.count = 0;
     }
 
+    #[allow(dead_code)]
     pub(crate) fn is_full(&self) -> bool {
         self.count == self.window
     }

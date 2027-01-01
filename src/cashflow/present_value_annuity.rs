@@ -37,11 +37,9 @@
 //! ```
 //!  
 
-// to do: add "use log::warn;" and helper logs
-
 // Needed for the Rustdoc comments.
 use crate::cashflow::*;
-use crate::future_value::future_value;
+use crate::future_value_annuity;
 use crate::present_value::present_value;
 
 /// Returns the **present value of an annuity** (series of constant cashflows) at a constant rate. Returns f64.
@@ -146,13 +144,13 @@ where
     crate::util::error::require_rate_gt_minus_one(rate)?;
     crate::util::error::require_money("annuity", pmt)?;
 
-    let mut pv_accumulator = match timing {
-        crate::PaymentTiming::BeginningOfPeriod => (1.0 + rate) * pmt,
-        crate::PaymentTiming::EndOfPeriod => 0.0,
-    };
+    let mut pv_accumulator = 0.0;
     for i in 1..=periods {
-        let present_value = present_value(rate, i as u32, pmt, false)?;
-        pv_accumulator += present_value;
+        pv_accumulator += present_value(rate, i as u32, pmt, false)?;
+    }
+    // Due = ordinary × (1+r). At r = 0 the closed form uses −pmt·n for both timings.
+    if timing.is_beginning() && rate != 0.0 {
+        pv_accumulator *= 1.0 + rate;
     }
     if pv_accumulator.is_finite() {
         Ok(pv_accumulator)
@@ -300,7 +298,7 @@ where
                 .to_string(),
         ),
     };
-    let fv = future_value(rate, periods, pv, false)?;
+    let fv = future_value_annuity(rate, periods, annuity, timing)?;
     Ok(CashflowSolution::new(
         pvann_type,
         rate,

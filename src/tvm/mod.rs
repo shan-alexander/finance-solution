@@ -462,7 +462,7 @@ impl TvmSolution {
     /// ```
     /// // English formatting with "," for the thousands separator and "." for the decimal
     /// // separator.
-    /// let locale = finance_solution::num_format::Locale::en;
+    /// let locale = num_format::Locale::en;
     ///
     /// // Show money amounts to two decimal places.
     /// let precision = 2;
@@ -586,7 +586,7 @@ impl TvmSolution {
     /// # Errors
     /// Returns [`FinanceError::InvalidRate`] if the rate is less than `-1.0`, or if it is exactly
     /// `-1.0` with periodic compounding and a positive number of periods.
-    /// Returns [`FinanceError::ZeroValue`] if the future value is zero or subnormal, and
+    /// Returns [`FinanceError::ZeroValue`] if the future value is zero, and
     /// [`FinanceError::NonFinite`] for non-finite inputs or results.
     ///
     /// # Examples
@@ -711,7 +711,7 @@ impl TvmSolution {
     ///
     /// The stored total rate is `self.rate() * self.fractional_periods()`. For each entry `n` in
     /// `compounding_periods`, this method discounts [`TvmSolution::future_value`] over `n` periods
-    /// at the periodic rate `total rate / n`, using the solution's compounding mode. Results keep
+    /// at the periodic rate `total rate / n`, using discrete compounding. Results keep
     /// the input order, including duplicate entries. An empty list returns an empty
     /// [`ScenarioList`], unless a continuous scenario is requested.
     ///
@@ -732,7 +732,7 @@ impl TvmSolution {
     ///   compounding period is `0`), or if the discounted present value is not finite.
     /// * [`FinanceError::InvalidRate`] if a rescaled rate is outside the allowed domain, for
     ///   example less than `-1.0`.
-    /// * [`FinanceError::ZeroValue`] if the future value is zero or subnormal and at least one
+    /// * [`FinanceError::ZeroValue`] if the future value is zero and at least one
     ///   scenario is evaluated.
     ///
     /// # Examples
@@ -776,12 +776,9 @@ impl TvmSolution {
         );
         for &periods in compounding_periods {
             let periods = periods as f64;
-            let value = present_value_internal(
-                rate_for_single_period / periods,
-                periods,
-                amount,
-                self.continuous_compounding,
-            )?;
+            // n-period rows are discrete; continuous is a separate entry.
+            let value =
+                present_value_internal(rate_for_single_period / periods, periods, amount, false)?;
             entries.push((periods, value));
         }
         if include_continuous_compounding {
@@ -912,7 +909,7 @@ impl TvmSolution {
     ///
     /// The stored total rate is `self.rate() * self.fractional_periods()`. For each entry `n` in
     /// `compounding_periods`, this method grows [`TvmSolution::present_value`] over `n` periods
-    /// at the periodic rate `total rate / n`, using the solution's compounding mode. Results keep
+    /// at the periodic rate `total rate / n`, using discrete compounding. Results keep
     /// the input order, including duplicate entries. An empty list returns an empty
     /// [`ScenarioList`], unless a continuous scenario is requested.
     ///
@@ -965,12 +962,9 @@ impl TvmSolution {
         );
         for &periods in compounding_periods {
             let periods = periods as f64;
-            let value = future_value_internal(
-                rate_for_single_period / periods,
-                periods,
-                amount,
-                self.continuous_compounding,
-            )?;
+            // n-period rows are discrete; continuous is a separate entry.
+            let value =
+                future_value_internal(rate_for_single_period / periods, periods, amount, false)?;
             entries.push((periods, value));
         }
         if include_continuous_compounding {
@@ -1063,6 +1057,7 @@ impl TvmSolution {
     }
 
     /// Debug-only self-check after public constructors have validated inputs.
+    #[allow(dead_code)]
     pub(crate) fn invariant(&self) {
         debug_assert!(self.rate.is_finite());
         debug_assert!(self.fractional_periods.is_finite());
@@ -1239,6 +1234,8 @@ impl TvmScheduleSolution {
         )
     }
 
+    /// Debug-only self-check after public constructors have validated inputs.
+    #[allow(dead_code)]
     pub(crate) fn invariant(&self) {
         debug_assert!(self.rates.iter().all(|r| r.is_finite()));
         debug_assert!(self.present_value.is_finite());
@@ -1339,7 +1336,7 @@ impl TvmSeries {
 }
 
 impl Deref for TvmSeries {
-    type Target = Vec<TvmPeriod>;
+    type Target = [TvmPeriod];
 
     fn deref(&self) -> &Self::Target {
         &self.0

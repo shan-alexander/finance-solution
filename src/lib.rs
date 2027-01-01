@@ -9,9 +9,12 @@
 //! (`push` / `push_bars`) without this crate owning market data or multi-symbol orchestration.
 //!
 //! TA hot paths after warm-up are **O(1)** or amortized O(1) (sliding sums / deques); free
-//! functions share the same `*State` math as streaming. Indicators include averages, oscillators
-//! (RSI, Stoch, WillR, CCI, MACD, MFI, MOM/ROC), averages (incl. DEMA/TEMA/RMA/KAMA),
-//! channels, ADX/DI, Supertrend, SAR, volume (VWAP, RVOL, OBV), NATR/TR, LinReg; plus
+//! functions share the same `*State` math as streaming. Indicators include averages
+//! (SMA/EMA/WMA/HMA/RMA/DEMA/TEMA/KAMA/ALMA/McGinley/GMMA), oscillators
+//! (RSI, Stoch, StochRSI, TSI, CMO, PPO/APO, RMI, Connors RSI, WillR, CCI, MACD, MFI, MOM/ROC),
+//! channels, envelopes, Ichimoku, ADX/DI, Supertrend, SAR, volume (VWAP, RVOL, OBV, A/D, CMF, Chaikin, Force),
+//! cycle/trend (Coppock, DPO, ZigZag, Elder-Ray, KST, Choppiness), AO/AC, ASI, III/II%, EOM,
+//! pivots, 52-week high/low, rolling correlation, NATR/TR, LinReg; plus
 //! risk helpers (Calmar, Ulcer, correlation, IR, trade stats).
 //!
 //! # Error handling (v0.1+)
@@ -90,13 +93,37 @@
 //! //      9       -1_076.7248           -119.6361  -111.8977          -884.2978            -115.7022   -7.7384         -192.4270             -3.9339
 //! //     10       -1_196.3609             -0.0000  -115.7022          -999.0000              -0.0000   -3.9339         -196.3609              0.0000
 //! ```
-#![allow(dead_code)]
-
 use itertools::Itertools;
 use num_format::{Locale, ToFormattedString};
 
-pub use float_cmp;
-pub use num_format;
+/// Teaching glob: `use finance_solution::prelude::*;`
+///
+/// Production code should import the module path (`derivatives::bsm_price`, `stocks::ta::sma`, …).
+/// Crate-root `pub use` of domain modules remains for 0.6 compatibility.
+pub mod prelude {
+    pub use crate::amortization::*;
+    pub use crate::cashflow::*;
+    pub use crate::convert_rate::*;
+    pub use crate::derivatives::{
+        american_implied_vol, black76_greeks, black76_implied_vol, black76_parity_residual,
+        black76_price, black76_solution, black76_terms, bsm_cross_greeks, bsm_greeks,
+        bsm_implied_vol, bsm_price, bsm_solution, bsm_terms, crr_greeks, crr_price, crr_solution,
+        forward_moneyness, gk_cross_greeks, gk_greeks, gk_implied_vol, gk_parity_residual,
+        gk_price, gk_solution, intrinsic, put_call_parity_residual, spot_moneyness, time_value,
+        tree_implied_vol, Black76Greeks, Black76Params, Black76Solution, Black76State,
+        Black76Terms, BsmCrossGreeks, BsmGreeks, BsmParams, BsmSolution, BsmState, BsmTerms,
+        CrrGreeks, CrrNode, CrrParams, CrrSolution, CrrState, ExerciseStyle, GkGreeks, GkParams,
+        GkSolution, GkState, OptionType, ValidatedBlack76, ValidatedBsm, ValidatedCrr, ValidatedGk,
+    };
+    pub use crate::returns::*;
+    pub use crate::round::*;
+    pub use crate::stocks::*;
+    pub use crate::tvm::*;
+    pub use crate::tvm_convert_rate::*;
+    pub use crate::util::{
+        brent_root, FinanceError, FinanceResult, Money, PeriodLength, Periods, PositivePrice, Rate,
+    };
+}
 
 // ---------------------------------------------------------------------------
 // Core utilities
@@ -161,7 +188,7 @@ pub use derivatives::{
     intrinsic, put_call_parity_residual, spot_moneyness, time_value, tree_implied_vol,
     Black76Greeks, Black76Params, Black76Solution, Black76State, Black76Terms, BsmCrossGreeks,
     BsmGreeks, BsmParams, BsmSolution, BsmState, BsmTerms, CrrGreeks, CrrNode, CrrParams,
-    CrrSolution, ExerciseStyle, GkGreeks, GkParams, GkSolution, GkState, OptionType,
+    CrrSolution, CrrState, ExerciseStyle, GkGreeks, GkParams, GkSolution, GkState, OptionType,
     ValidatedBlack76, ValidatedBsm, ValidatedCrr, ValidatedGk,
 };
 
@@ -298,11 +325,7 @@ macro_rules! assert_rounded_8 {
 #[macro_export]
 macro_rules! repeating_vec {
     ( $x1:expr, $x2:expr ) => {{
-        let mut repeats = vec![];
-        for _i in 0..$x2 {
-            repeats.push($x1);
-        }
-        repeats
+        vec![$x1; $x2 as usize]
     }};
 }
 
@@ -324,6 +347,7 @@ fn minus_sign_locale_opt(val: f64, locale: Option<&Locale>) -> String {
     }
 }
 
+#[allow(dead_code)]
 pub(crate) fn parse_and_format_int(val: &str) -> String {
     parse_and_format_int_locale_opt(val, None)
 }
@@ -341,6 +365,7 @@ pub(crate) fn parse_and_format_int_locale_opt(val: &str, locale: Option<&Locale>
     }
 }
 
+#[allow(dead_code)]
 pub(crate) fn format_int<T>(val: T) -> String
 where
     T: ToFormattedString,
@@ -873,18 +898,6 @@ pub(crate) fn columns_with_strings(columns: &[(&str, &str, bool)]) -> Vec<(Strin
         .iter()
         .map(|(label, data_type, visible)| (label.to_string(), data_type.to_string(), *visible))
         .collect()
-}
-
-pub(crate) fn initialized_vector<L, V>(length: L, value: V) -> Vec<V>
-where
-    L: Into<usize>,
-    V: Copy,
-{
-    let mut v = vec![];
-    for _ in 0..length.into() {
-        v.push(value);
-    }
-    v
 }
 
 #[cfg(test)]

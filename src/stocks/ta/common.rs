@@ -54,6 +54,11 @@ pub(crate) fn require_hlc(high: &[f64], low: &[f64], close: &[f64]) -> FinanceRe
                 message: "high must be >= low for each bar",
             });
         }
+        if close[i] < low[i] || close[i] > high[i] {
+            return Err(FinanceError::InvalidCashflow {
+                message: "close must lie in [low, high] for each bar",
+            });
+        }
     }
     Ok(())
 }
@@ -70,6 +75,7 @@ pub enum StdevKind {
 
 /// Standard deviation of a full window. `None` if the kind cannot be computed
 /// (`Sample` needs `n ≥ 2`; `Population` needs `n ≥ 1`).
+#[allow(dead_code)]
 pub(crate) fn window_stdev(window: &[f64], kind: StdevKind) -> Option<f64> {
     let n = window.len();
     match kind {
@@ -87,6 +93,7 @@ pub(crate) fn window_stdev(window: &[f64], kind: StdevKind) -> Option<f64> {
 }
 
 /// Sample standard deviation (`n - 1`). `None` if `n < 2`.
+#[allow(dead_code)]
 pub(crate) fn sample_stdev(window: &[f64]) -> Option<f64> {
     window_stdev(window, StdevKind::Sample)
 }
@@ -98,4 +105,87 @@ pub(crate) fn true_range(high: f64, low: f64, prev_close: Option<f64>) -> f64 {
         None => hl,
         Some(pc) => hl.max((high - pc).abs()).max((low - pc).abs()),
     }
+}
+
+/// Push into an SMA only after the upstream series is defined.
+pub(crate) fn push_sma_opt(
+    st: &mut crate::stocks::ta::moving_average::SmaState,
+    v: Option<f64>,
+) -> FinanceResult<Option<f64>> {
+    match v {
+        Some(x) => st.push(x),
+        None => Ok(None),
+    }
+}
+
+/// Push into an EMA only after the upstream series is defined.
+pub(crate) fn push_ema_opt(
+    st: &mut crate::stocks::ta::moving_average::EmaState,
+    v: Option<f64>,
+) -> FinanceResult<Option<f64>> {
+    match v {
+        Some(x) => st.push(x),
+        None => Ok(None),
+    }
+}
+
+/// Push into a WMA only after the upstream series is defined.
+pub(crate) fn push_wma_opt(
+    st: &mut crate::stocks::ta::moving_average::WmaState,
+    v: Option<f64>,
+) -> FinanceResult<Option<f64>> {
+    match v {
+        Some(x) => st.push(x),
+        None => Ok(None),
+    }
+}
+
+/// Validate one H/L/C bar (finite, high ≥ low, close in range).
+pub(crate) fn require_hlc_bar(high: f64, low: f64, close: f64) -> FinanceResult<()> {
+    require_finite("high", high)?;
+    require_finite("low", low)?;
+    require_finite("close", close)?;
+    if high < low {
+        return Err(FinanceError::InvalidCashflow {
+            message: "high must be >= low for each bar",
+        });
+    }
+    if close < low || close > high {
+        return Err(FinanceError::InvalidCashflow {
+            message: "close must lie in [low, high] for each bar",
+        });
+    }
+    Ok(())
+}
+
+/// Validate one O/H/L/C bar (open and close inside `[low, high]`).
+pub(crate) fn require_ohlc_bar(open: f64, high: f64, low: f64, close: f64) -> FinanceResult<()> {
+    require_hlc_bar(high, low, close)?;
+    require_finite("open", open)?;
+    if open < low || open > high {
+        return Err(FinanceError::InvalidCashflow {
+            message: "open must lie in [low, high] for each bar",
+        });
+    }
+    Ok(())
+}
+
+/// Validate equal-length O/H/L/C series.
+pub(crate) fn require_ohlc(
+    open: &[f64],
+    high: &[f64],
+    low: &[f64],
+    close: &[f64],
+) -> FinanceResult<()> {
+    validate_series("open", open)?;
+    require_hlc(high, low, close)?;
+    require_same_len(open, high, "open/high")?;
+    for i in 0..open.len() {
+        if open[i] < low[i] || open[i] > high[i] {
+            return Err(FinanceError::InvalidCashflow {
+                message: "open must lie in [low, high] for each bar",
+            });
+        }
+    }
+    Ok(())
 }

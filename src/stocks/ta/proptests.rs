@@ -533,5 +533,343 @@ mod tests {
                 approx_opt(batch[i], streamed[i])?;
             }
         }
+
+        #[test]
+        fn ichimoku_batch_matches_state((high, low, close) in hlc_strategy()) {
+            prop_assume!(close.len() >= 12);
+            let p = IchimokuParams::new(3, 5, 8, 3);
+            let batch = ichimoku(&high, &low, &close, p).map_err(|e| TestCaseError::fail(format!("{e}")))?;
+            let mut st = IchimokuState::new(p).map_err(|e| TestCaseError::fail(format!("{e}")))?;
+            let streamed = st
+                .push_bars(&high, &low, &close)
+                .map_err(|e| TestCaseError::fail(format!("{e}")))?;
+            for i in 0..close.len() {
+                approx_opt(batch.tenkan[i], streamed[i].tenkan)?;
+                approx_opt(batch.kijun[i], streamed[i].kijun)?;
+                approx_opt(batch.span_a[i], streamed[i].span_a)?;
+                approx_opt(batch.span_b[i], streamed[i].span_b)?;
+                approx_opt(batch.chikou[i], Some(streamed[i].chikou))?;
+            }
+        }
+
+        #[test]
+        fn ad_cmf_chaikin_force_batch_matches_state(
+            (high, low, close) in hlc_strategy(),
+            vol_scale in prop::collection::vec(0.1f64..5_000.0, 1..80),
+        ) {
+            let n = close.len();
+            let volume: Vec<f64> = (0..n).map(|i| vol_scale[i % vol_scale.len()]).collect();
+
+            let ad_batch = ad(&high, &low, &close, &volume, AdParams::default_pack())
+                .map_err(|e| TestCaseError::fail(format!("{e}")))?;
+            let mut ad_st = AdState::new(AdParams::default_pack())
+                .map_err(|e| TestCaseError::fail(format!("{e}")))?;
+            let ad_stream = ad_st
+                .push_bars(&high, &low, &close, &volume)
+                .map_err(|e| TestCaseError::fail(format!("{e}")))?;
+            for i in 0..n {
+                approx_opt(ad_batch.ad[i], Some(ad_stream[i]))?;
+            }
+
+            let cmf_p = CmfParams::new(5);
+            let cmf_batch = cmf(&high, &low, &close, &volume, cmf_p)
+                .map_err(|e| TestCaseError::fail(format!("{e}")))?;
+            let mut cmf_st = CmfState::new(cmf_p).map_err(|e| TestCaseError::fail(format!("{e}")))?;
+            let cmf_stream = cmf_st
+                .push_bars(&high, &low, &close, &volume)
+                .map_err(|e| TestCaseError::fail(format!("{e}")))?;
+            for i in 0..n {
+                approx_opt(cmf_batch.cmf[i], cmf_stream[i])?;
+            }
+
+            prop_assume!(n >= 12);
+            let ck_p = ChaikinOscParams::standard();
+            let ck_batch = chaikin_oscillator(&high, &low, &close, &volume, ck_p)
+                .map_err(|e| TestCaseError::fail(format!("{e}")))?;
+            let mut ck_st = ChaikinOscState::new(ck_p).map_err(|e| TestCaseError::fail(format!("{e}")))?;
+            let ck_stream = ck_st
+                .push_bars(&high, &low, &close, &volume)
+                .map_err(|e| TestCaseError::fail(format!("{e}")))?;
+            for i in 0..n {
+                approx_opt(ck_batch.osc[i], ck_stream[i])?;
+            }
+
+            let fi_p = ForceIndexParams::new(3);
+            let fi_batch = force_index(&close, &volume, fi_p)
+                .map_err(|e| TestCaseError::fail(format!("{e}")))?;
+            let mut fi_st = ForceIndexState::new(fi_p).map_err(|e| TestCaseError::fail(format!("{e}")))?;
+            let fi_stream = fi_st
+                .push_bars(&close, &volume)
+                .map_err(|e| TestCaseError::fail(format!("{e}")))?;
+            for i in 0..n {
+                approx_opt(fi_batch.force[i], fi_stream[i])?;
+            }
+        }
+
+        #[test]
+        fn wave2_oscillators_batch_matches_state(closes in closes_strategy()) {
+            prop_assume!(closes.len() >= 40);
+
+            let sr_p = StochRsiParams::new(5, 5, 3, 3);
+            let sr_batch = stoch_rsi(&closes, sr_p).map_err(|e| TestCaseError::fail(format!("{e}")))?;
+            let mut sr_st = StochRsiState::new(sr_p).map_err(|e| TestCaseError::fail(format!("{e}")))?;
+            let sr_stream = sr_st.push_bars(&closes).map_err(|e| TestCaseError::fail(format!("{e}")))?;
+            for i in 0..closes.len() {
+                approx_opt(sr_batch.k[i], sr_stream[i].k)?;
+                approx_opt(sr_batch.d[i], sr_stream[i].d)?;
+            }
+
+            let tsi_p = TsiParams::new(8, 4, 4);
+            let tsi_batch = tsi(&closes, tsi_p).map_err(|e| TestCaseError::fail(format!("{e}")))?;
+            let mut tsi_st = TsiState::new(tsi_p).map_err(|e| TestCaseError::fail(format!("{e}")))?;
+            let tsi_stream = tsi_st.push_bars(&closes).map_err(|e| TestCaseError::fail(format!("{e}")))?;
+            for i in 0..closes.len() {
+                approx_opt(tsi_batch.tsi[i], tsi_stream[i].tsi)?;
+                approx_opt(tsi_batch.signal[i], tsi_stream[i].signal)?;
+            }
+
+            let cmo_p = CmoParams::new(7);
+            let cmo_batch = cmo(&closes, cmo_p).map_err(|e| TestCaseError::fail(format!("{e}")))?;
+            let mut cmo_st = CmoState::new(cmo_p).map_err(|e| TestCaseError::fail(format!("{e}")))?;
+            let cmo_stream = cmo_st.push_bars(&closes).map_err(|e| TestCaseError::fail(format!("{e}")))?;
+            for i in 0..closes.len() {
+                approx_opt(cmo_batch.cmo[i], cmo_stream[i])?;
+            }
+
+            let ppo_p = PpoParams::new(5, 12, 4);
+            let ppo_batch = ppo(&closes, ppo_p).map_err(|e| TestCaseError::fail(format!("{e}")))?;
+            let mut ppo_st = PpoState::new(ppo_p).map_err(|e| TestCaseError::fail(format!("{e}")))?;
+            let ppo_stream = ppo_st.push_bars(&closes).map_err(|e| TestCaseError::fail(format!("{e}")))?;
+            for i in 0..closes.len() {
+                approx_opt(ppo_batch.ppo[i], ppo_stream[i].line)?;
+            }
+            let apo_batch = apo(&closes, ppo_p).map_err(|e| TestCaseError::fail(format!("{e}")))?;
+            let mut apo_st = ApoState::new(ppo_p).map_err(|e| TestCaseError::fail(format!("{e}")))?;
+            let apo_stream = apo_st.push_bars(&closes).map_err(|e| TestCaseError::fail(format!("{e}")))?;
+            for i in 0..closes.len() {
+                approx_opt(apo_batch.apo[i], apo_stream[i].line)?;
+            }
+
+            let rmi_p = RmiParams::new(8, 3);
+            let rmi_batch = rmi(&closes, rmi_p).map_err(|e| TestCaseError::fail(format!("{e}")))?;
+            let mut rmi_st = RmiState::new(rmi_p).map_err(|e| TestCaseError::fail(format!("{e}")))?;
+            let rmi_stream = rmi_st.push_bars(&closes).map_err(|e| TestCaseError::fail(format!("{e}")))?;
+            for i in 0..closes.len() {
+                approx_opt(rmi_batch.rmi[i], rmi_stream[i])?;
+            }
+
+            let cr_p = ConnorsRsiParams::new(3, 2, 8);
+            let cr_batch = connors_rsi(&closes, cr_p).map_err(|e| TestCaseError::fail(format!("{e}")))?;
+            let mut cr_st = ConnorsRsiState::new(cr_p).map_err(|e| TestCaseError::fail(format!("{e}")))?;
+            let cr_stream = cr_st.push_bars(&closes).map_err(|e| TestCaseError::fail(format!("{e}")))?;
+            for i in 0..closes.len() {
+                approx_opt(cr_batch.crsi[i], cr_stream[i])?;
+            }
+        }
+
+        #[test]
+        fn wave3_averages_batch_matches_state(closes in closes_strategy()) {
+            prop_assume!(closes.len() >= 25);
+
+            let alma_p = AlmaParams::standard();
+            let alma_batch = alma(&closes, alma_p).map_err(|e| TestCaseError::fail(format!("{e}")))?;
+            let mut alma_st = AlmaState::new(alma_p).map_err(|e| TestCaseError::fail(format!("{e}")))?;
+            let alma_stream = alma_st.push_bars(&closes).map_err(|e| TestCaseError::fail(format!("{e}")))?;
+            for i in 0..closes.len() {
+                approx_opt(alma_batch[i], alma_stream[i])?;
+            }
+
+            let md_p = McGinleyParams::period_14();
+            let md_batch = mcginley(&closes, md_p).map_err(|e| TestCaseError::fail(format!("{e}")))?;
+            let mut md_st = McGinleyState::new(md_p).map_err(|e| TestCaseError::fail(format!("{e}")))?;
+            let md_stream = md_st.push_bars(&closes).map_err(|e| TestCaseError::fail(format!("{e}")))?;
+            for i in 0..closes.len() {
+                approx_opt(md_batch[i], md_stream[i])?;
+            }
+
+            let env_p = EnvelopeParams::new(10, 2.0, EnvelopeMa::Ema);
+            let env_batch = envelope(&closes, env_p).map_err(|e| TestCaseError::fail(format!("{e}")))?;
+            let mut env_st = EnvelopeState::new(env_p).map_err(|e| TestCaseError::fail(format!("{e}")))?;
+            let env_stream = env_st.push_bars(&closes).map_err(|e| TestCaseError::fail(format!("{e}")))?;
+            for i in 0..closes.len() {
+                approx_opt(env_batch.middle[i], env_stream[i].map(|b| b.middle))?;
+            }
+
+            let bb_p = BollingerParams::new(10, 2.0);
+            let bbw_batch = bb_width(&closes, bb_p).map_err(|e| TestCaseError::fail(format!("{e}")))?;
+            let mut bbw_st = BbWidthState::new(bb_p).map_err(|e| TestCaseError::fail(format!("{e}")))?;
+            let bbw_stream = bbw_st.push_bars(&closes).map_err(|e| TestCaseError::fail(format!("{e}")))?;
+            for i in 0..closes.len() {
+                approx_opt(bbw_batch.width[i], bbw_stream[i])?;
+            }
+
+            let mx_p = MaCrossParams::ema(4, 9);
+            let mx_batch = ma_crossover(&closes, mx_p).map_err(|e| TestCaseError::fail(format!("{e}")))?;
+            let mut mx_st = MaCrossState::new(mx_p).map_err(|e| TestCaseError::fail(format!("{e}")))?;
+            let mx_stream = mx_st.push_bars(&closes).map_err(|e| TestCaseError::fail(format!("{e}")))?;
+            for i in 0..closes.len() {
+                approx_opt(mx_batch.spread[i], mx_stream[i].spread)?;
+            }
+        }
+
+        #[test]
+        fn wave4_cycle_trend_batch_matches_state(
+            (high, low, close) in hlc_strategy(),
+        ) {
+            prop_assume!(close.len() >= 40);
+
+            let cp_p = CoppockParams::new(5, 8, 6);
+            let cp_batch = coppock(&close, cp_p).map_err(|e| TestCaseError::fail(format!("{e}")))?;
+            let mut cp_st = CoppockState::new(cp_p).map_err(|e| TestCaseError::fail(format!("{e}")))?;
+            let cp_stream = cp_st.push_bars(&close).map_err(|e| TestCaseError::fail(format!("{e}")))?;
+            for i in 0..close.len() {
+                approx_opt(cp_batch.coppock[i], cp_stream[i])?;
+            }
+
+            let dpo_p = DpoParams::new(8);
+            let dpo_batch = dpo(&close, dpo_p).map_err(|e| TestCaseError::fail(format!("{e}")))?;
+            let mut dpo_st = DpoState::new(dpo_p).map_err(|e| TestCaseError::fail(format!("{e}")))?;
+            let dpo_stream = dpo_st.push_bars(&close).map_err(|e| TestCaseError::fail(format!("{e}")))?;
+            for i in 0..close.len() {
+                approx_opt(dpo_batch.dpo[i], dpo_stream[i])?;
+            }
+
+            let er_p = ElderRayParams::new(6);
+            let er_batch = elder_ray(&high, &low, &close, er_p)
+                .map_err(|e| TestCaseError::fail(format!("{e}")))?;
+            let mut er_st = ElderRayState::new(er_p).map_err(|e| TestCaseError::fail(format!("{e}")))?;
+            let er_stream = er_st
+                .push_bars(&high, &low, &close)
+                .map_err(|e| TestCaseError::fail(format!("{e}")))?;
+            for i in 0..close.len() {
+                approx_opt(er_batch.bull[i], er_stream[i].map(|b| b.bull))?;
+                approx_opt(er_batch.bear[i], er_stream[i].map(|b| b.bear))?;
+            }
+
+            let kst_p = KstParams::new(4, 5, 6, 8, 3, 3, 3, 4, 3);
+            let kst_batch = kst(&close, kst_p).map_err(|e| TestCaseError::fail(format!("{e}")))?;
+            let mut kst_st = KstState::new(kst_p).map_err(|e| TestCaseError::fail(format!("{e}")))?;
+            let kst_stream = kst_st.push_bars(&close).map_err(|e| TestCaseError::fail(format!("{e}")))?;
+            for i in 0..close.len() {
+                approx_opt(kst_batch.kst[i], kst_stream[i].kst)?;
+            }
+
+            let ch_p = ChoppinessParams::new(8);
+            let ch_batch = choppiness(&high, &low, &close, ch_p)
+                .map_err(|e| TestCaseError::fail(format!("{e}")))?;
+            let mut ch_st = ChoppinessState::new(ch_p).map_err(|e| TestCaseError::fail(format!("{e}")))?;
+            let ch_stream = ch_st
+                .push_bars(&high, &low, &close)
+                .map_err(|e| TestCaseError::fail(format!("{e}")))?;
+            for i in 0..close.len() {
+                approx_opt(ch_batch.chop[i], ch_stream[i])?;
+            }
+
+            let zh: Vec<f64> = close.iter().map(|c| c.abs() + 1.0).collect();
+            let zl: Vec<f64> = close.iter().map(|c| c.abs() + 0.5).collect();
+            let zz_p = ZigZagParams::new(4.0);
+            let zz_batch = zigzag(&zh, &zl, zz_p).map_err(|e| TestCaseError::fail(format!("{e}")))?;
+            let mut zz_st = ZigZagState::new(zz_p).map_err(|e| TestCaseError::fail(format!("{e}")))?;
+            let _ = zz_st.push_bars(&zh, &zl).map_err(|e| TestCaseError::fail(format!("{e}")))?;
+            let zz_stream = zz_st.series();
+            prop_assert_eq!(zz_batch.pivots, zz_stream.pivots);
+            prop_assert_eq!(zz_batch.confirmed, zz_stream.confirmed);
+        }
+
+        #[test]
+        fn wave5_remaining_batch_matches_state(
+            (high, low, close) in hlc_strategy(),
+            vol_scale in prop::collection::vec(0.1f64..5_000.0, 1..80),
+        ) {
+            prop_assume!(close.len() >= 40);
+            let n = close.len();
+            let volume: Vec<f64> = (0..n).map(|i| vol_scale[i % vol_scale.len()]).collect();
+            let open = close.clone();
+
+            let ac_p = AcceleratorParams::new(3, 8, 3);
+            let ac_batch = accelerator(&high, &low, ac_p).map_err(|e| TestCaseError::fail(format!("{e}")))?;
+            let mut ac_st = AcceleratorState::new(ac_p).map_err(|e| TestCaseError::fail(format!("{e}")))?;
+            for i in 0..n {
+                let _ = ac_st.push(high[i], low[i]).map_err(|e| TestCaseError::fail(format!("{e}")))?;
+                approx_opt(ac_batch.ao[i], ac_st.last_ao())?;
+                approx_opt(ac_batch.ac[i], ac_st.last().map(|b| b.ac))?;
+            }
+
+            let asi_p = AsiParams::limit_3();
+            let asi_batch = asi(&open, &high, &low, &close, asi_p)
+                .map_err(|e| TestCaseError::fail(format!("{e}")))?;
+            let mut asi_st = AsiState::new(asi_p).map_err(|e| TestCaseError::fail(format!("{e}")))?;
+            let asi_stream = asi_st
+                .push_bars(&open, &high, &low, &close)
+                .map_err(|e| TestCaseError::fail(format!("{e}")))?;
+            for i in 0..n {
+                approx_opt(asi_batch.si[i], asi_stream[i].si)?;
+                approx_opt(asi_batch.asi[i], Some(asi_stream[i].asi))?;
+            }
+
+            let iii_p = IntradayIntensityParams::new(8);
+            let iii_batch = intraday_intensity(&high, &low, &close, &volume, iii_p)
+                .map_err(|e| TestCaseError::fail(format!("{e}")))?;
+            let mut iii_st = IntradayIntensityState::new(iii_p)
+                .map_err(|e| TestCaseError::fail(format!("{e}")))?;
+            let iii_stream = iii_st
+                .push_bars(&high, &low, &close, &volume)
+                .map_err(|e| TestCaseError::fail(format!("{e}")))?;
+            let pct_batch = intraday_intensity_pct(&high, &low, &close, &volume, iii_p)
+                .map_err(|e| TestCaseError::fail(format!("{e}")))?;
+            let mut pct_st = IntradayIntensityPctState::new(iii_p)
+                .map_err(|e| TestCaseError::fail(format!("{e}")))?;
+            let pct_stream = pct_st
+                .push_bars(&high, &low, &close, &volume)
+                .map_err(|e| TestCaseError::fail(format!("{e}")))?;
+            for i in 0..n {
+                approx_opt(iii_batch.iii[i], iii_stream[i])?;
+                approx_opt(pct_batch.ii_pct[i], pct_stream[i])?;
+            }
+
+            let eom_p = EomParams::new(5, 1e6);
+            let eom_batch = ease_of_movement(&high, &low, &volume, eom_p)
+                .map_err(|e| TestCaseError::fail(format!("{e}")))?;
+            let mut eom_st = EomState::new(eom_p).map_err(|e| TestCaseError::fail(format!("{e}")))?;
+            let eom_stream = eom_st
+                .push_bars(&high, &low, &volume)
+                .map_err(|e| TestCaseError::fail(format!("{e}")))?;
+            for i in 0..n {
+                approx_opt(eom_batch.eom[i], eom_stream[i])?;
+            }
+
+            let piv_p = PivotParams::traditional();
+            let piv_batch = pivot_points(&open, &high, &low, &close, piv_p)
+                .map_err(|e| TestCaseError::fail(format!("{e}")))?;
+            let mut piv_st = PivotState::new(piv_p).map_err(|e| TestCaseError::fail(format!("{e}")))?;
+            let piv_stream = piv_st
+                .push_bars(&open, &high, &low, &close)
+                .map_err(|e| TestCaseError::fail(format!("{e}")))?;
+            prop_assert_eq!(piv_batch.bars, piv_stream);
+
+            let hl_p = HighLow52Params::new(12);
+            let hl_batch = high_low_52(&high, &low, hl_p)
+                .map_err(|e| TestCaseError::fail(format!("{e}")))?;
+            let mut hl_st = HighLow52State::new(hl_p).map_err(|e| TestCaseError::fail(format!("{e}")))?;
+            let hl_stream = hl_st
+                .push_bars(&high, &low)
+                .map_err(|e| TestCaseError::fail(format!("{e}")))?;
+            for i in 0..n {
+                approx_opt(hl_batch.high[i], hl_stream[i].map(|b| b.high))?;
+                approx_opt(hl_batch.low[i], hl_stream[i].map(|b| b.low))?;
+            }
+
+            let corr_p = RollingCorrParams::new(8);
+            let corr_batch = rolling_correlation(&close, &high, corr_p)
+                .map_err(|e| TestCaseError::fail(format!("{e}")))?;
+            let mut corr_st = RollingCorrState::new(corr_p)
+                .map_err(|e| TestCaseError::fail(format!("{e}")))?;
+            let corr_stream = corr_st
+                .push_bars(&close, &high)
+                .map_err(|e| TestCaseError::fail(format!("{e}")))?;
+            for i in 0..n {
+                approx_opt(corr_batch.corr[i], corr_stream[i])?;
+            }
+        }
     }
 }

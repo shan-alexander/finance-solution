@@ -34,7 +34,11 @@
 //! let rates = [0.034, 0.089, 0.055];
 //! let cashflows = [-1_000.0, 200.0, 300.0, 500.0];
 //! let npv = net_present_value_schedule(&rates, &cashflows).unwrap();
-//! assert!((npv - (-127.8016238)).abs() < 1e-6);
+//! let df1 = 1.0 / 1.034;
+//! let df2 = df1 / 1.089;
+//! let df3 = df2 / 1.055;
+//! let expected = -1_000.0 + 200.0 * df1 + 300.0 * df2 + 500.0 * df3;
+//! assert!((npv - expected).abs() < 1e-9);
 //! ```
 //!
 //! ### Shape C — rate series, constant periodic cashflow
@@ -208,14 +212,13 @@ where
 /// // Find the present value of this scenario.
 /// let net_present_value = net_present_value_schedule(&rates, &cashflows).unwrap();
 ///
-/// // Confirm that the present value is correct to four decimal places (one hundredth of a cent).
-/// assert_approx_equal!(-127.8016238, net_present_value);
-///
-/// // present_value(0.034, 1, 200): $193.42
-/// // present_value(0.089, 2, 300): $252.97
-/// // present_value(0.055, 3, 500): $425.81
-/// // initial investment:          -$1000
-/// // sum of the above:            -$127.80 (net present value)
+/// // Forward-curve discount: CF_t / ∏_{i<t}(1+r_i)
+/// // 200/1.034 + 300/(1.034·1.089) + 500/(1.034·1.089·1.055) − 1000
+/// let df1 = 1.0 / 1.034;
+/// let df2 = df1 / 1.089;
+/// let df3 = df2 / 1.055;
+/// let expected = -1000.0 + 200.0 * df1 + 300.0 * df2 + 500.0 * df3;
+/// assert!((net_present_value - expected).abs() < 1e-9);
 ///
 /// ```
 ///
@@ -224,8 +227,7 @@ where
 /// cashflow is discounted at a rate of `-1.0` (-100%). At `-1.0`, periodic compounding eliminates
 /// the entire value, so the cashflow cannot be discounted back to the present.
 /// Returns [`FinanceError::EmptyInput`] if `rates` or `cashflows` is empty,
-/// [`FinanceError::InvalidCashflow`] for an invalid cashflow schedule,
-/// [`FinanceError::ZeroValue`] for a zero or subnormal future cashflow, and
+/// [`FinanceError::InvalidCashflow`] for an invalid cashflow schedule, and
 /// [`FinanceError::NonFinite`] for non-finite inputs or a non-finite discounted cashflow.
 ///
 /// # Examples
@@ -287,11 +289,19 @@ where
     //     panic!("At least rates or cashflows for net_present_value_schedule must provide the full series of inputs. Only one input can be a shorthand expression of a repeating input. If both are repeating constant inputs, use the net_present_value function.");
     // }
 
+    // Forward curve: CF_t is discounted by ∏_{i=0}^{t-1} (1+r_i), not by r_{t-1} for t periods.
+    let mut df = 1.0_f64;
     let mut pv_accumulator = 0_f64;
     for i in 0..periods {
-        let present_value =
-            -present_value(r[i as usize], (i + 1) as u32, c[i as usize + 1], false)?;
-        pv_accumulator += present_value;
+        let idx = i as usize;
+        df /= 1.0 + r[idx];
+        if !df.is_finite() {
+            return Err(crate::FinanceError::NonFinite {
+                field: "discount_factor",
+                value: df,
+            });
+        }
+        pv_accumulator += c[idx + 1] * df;
     }
     let npv = initial_investment + pv_accumulator;
     if npv.is_finite() {
@@ -333,6 +343,10 @@ where
         return Err(crate::FinanceError::EmptyInput { what: "rates" });
     }
     crate::util::error::require_rates(rates)?;
+    // Periodic compounding at -100% divides by zero on the forward curve.
+    if rates.contains(&-1.0) {
+        return Err(crate::FinanceError::InvalidRate { rate: -1.0 });
+    }
     for (i, &cf) in cashflows.iter().enumerate() {
         crate::util::error::require_money("cashflow", cf).map_err(|_| {
             crate::FinanceError::NonFinite {
@@ -413,8 +427,7 @@ where
 /// cashflow is discounted at a rate of `-1.0` (-100%). At `-1.0`, periodic compounding eliminates
 /// the entire value, so the cashflow cannot be discounted back to the present.
 /// Returns [`FinanceError::EmptyInput`] if `rates` or `cashflows` is empty,
-/// [`FinanceError::InvalidCashflow`] for an invalid cashflow schedule,
-/// [`FinanceError::ZeroValue`] for a zero or subnormal future cashflow, and
+/// [`FinanceError::InvalidCashflow`] for an invalid cashflow schedule, and
 /// [`FinanceError::NonFinite`] for non-finite inputs or a non-finite discounted cashflow.
 ///
 /// # Examples
@@ -438,15 +451,18 @@ where
 
     let mut sum_accumulator = 0_f64;
     let mut pv_accumulator = 0_f64;
+    let mut df = 1.0_f64;
     for i in 0..periods {
-        let present_value = -present_value(
-            rates[i as usize],
-            (i + 1) as u32,
-            cashflows[i as usize + 1],
-            false,
-        )?;
-        pv_accumulator += present_value;
-        sum_accumulator += cashflows[i as usize + 1];
+        let idx = i as usize;
+        df /= 1.0 + rates[idx];
+        if !df.is_finite() {
+            return Err(crate::FinanceError::NonFinite {
+                field: "discount_factor",
+                value: df,
+            });
+        }
+        pv_accumulator += cashflows[idx + 1] * df;
+        sum_accumulator += cashflows[idx + 1];
     }
     let sum_of_cashflows = sum_accumulator;
     let sum_of_discounted_cashflows = pv_accumulator;
@@ -694,7 +710,7 @@ impl NpvSeries {
     }
 }
 impl Deref for NpvSeries {
-    type Target = Vec<NpvPeriod>;
+    type Target = [NpvPeriod];
 
     fn deref(&self) -> &Self::Target {
         &self.0
@@ -780,22 +796,25 @@ pub(crate) fn net_present_value_schedule_series(schedule: &NpvSolution) -> NpvSe
     let periods = schedule.periods();
     let mut investment_value = 0_f64;
 
+    let mut df = 1.0_f64;
     for period in 0..=periods {
         let rate = if period == 0 {
             0.0
         } else {
             schedule.rates()[(period - 1) as usize]
         };
+        if period > 0 {
+            df /= 1.0 + rate;
+        }
         let future_value = schedule.cashflows[period as usize];
-        let present_value = schedule.cashflows[period as usize] / (1. + rate).powf(period as f64);
-        // Inputs already validated at schedule construction; result should be finite.
+        let present_value = future_value * df;
         debug_assert!(present_value.is_finite());
         investment_value += present_value;
         let formula = format!(
-            "{:.4} = {:.4} / (1 + {:.6})^{}",
-            present_value, future_value, rate, period
+            "{:.4} = {:.4} * cumulative_df {:.6} (r={:.6})",
+            present_value, future_value, df, rate
         );
-        let formula_symbolic = "present_value = fv / (1 + rate)^periods".to_string();
+        let formula_symbolic = "present_value = cf_t / ∏(1+r_i)".to_string();
         series.push(NpvPeriod::new(
             period,
             rate,
@@ -839,7 +858,11 @@ mod tests {
         let rates = vec![0.034, 0.089, 0.055];
         let cashflows = vec![-1000, 200, 300, 500];
         let npv = net_present_value_schedule(&rates, &cashflows).unwrap();
-        assert_eq!(-127.80162, (100_000. * npv).round() / 100_000.);
+        let df1 = 1.0 / 1.034;
+        let df2 = df1 / 1.089;
+        let df3 = df2 / 1.055;
+        let expected = -1000.0 + 200.0 * df1 + 300.0 * df2 + 500.0 * df3;
+        assert!((npv - expected).abs() < 1e-9);
     }
 
     #[test]
@@ -847,7 +870,11 @@ mod tests {
         let rates = vec![0.034, 0.089, 0.055];
         let cashflows = vec![-1000, 200, 300, 500];
         let npv = net_present_value_schedule_solution(&rates, &cashflows).unwrap();
-        assert_eq!(-127.80162, (100_000. * npv.npv()).round() / 100_000.);
+        let df1 = 1.0 / 1.034;
+        let df2 = df1 / 1.089;
+        let df3 = df2 / 1.055;
+        let expected = -1000.0 + 200.0 * df1 + 300.0 * df2 + 500.0 * df3;
+        assert!((npv.npv() - expected).abs() < 1e-9);
     }
 
     #[test]
@@ -856,9 +883,12 @@ mod tests {
         let rates = vec![0.034, -0.0989, 0.055, -0.02];
         let cashflows = vec![-1000, 1000, 500, -250, -250];
         let npv = net_present_value_schedule_solution(&rates, &cashflows).unwrap();
-        assert_eq!(
-            98.950922304,
-            (10_000_000_000. * npv.npv()).round() / 10_000_000_000.
-        );
+        let mut df = 1.0;
+        let mut expected = cashflows[0] as f64;
+        for i in 0..rates.len() {
+            df /= 1.0 + rates[i];
+            expected += cashflows[i + 1] as f64 * df;
+        }
+        assert!((npv.npv() - expected).abs() < 1e-9);
     }
 }

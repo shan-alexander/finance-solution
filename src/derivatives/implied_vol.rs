@@ -107,21 +107,22 @@ pub(crate) fn solve_implied_vol(
     mut price_at: impl FnMut(f64) -> f64,
     mut vega_at: impl FnMut(f64) -> f64,
 ) -> FinanceResult<f64> {
-    let lo = 1e-8;
-    let mut hi = 5.0;
-    let mut price_hi = price_at(hi);
-    if !price_hi.is_finite() {
-        return Err(FinanceError::Unsolvable {
-            message: "model price non-finite during IV solve",
-        });
+    let mut lo = 1e-8;
+    let mut price_lo = price_at(lo);
+    let mut bump = 0;
+    while !price_lo.is_finite() && lo < 1.0 && bump < 12 {
+        lo *= 10.0;
+        price_lo = price_at(lo);
+        bump += 1;
     }
+    let mut hi = 5.0_f64.max(lo * 2.0);
+    let mut price_hi = price_at(hi);
     let mut expand = 0;
-    while price_hi < market_price && hi < 50.0 && expand < 10 {
+    while (!price_hi.is_finite() || price_hi < market_price) && hi < 50.0 && expand < 12 {
         hi *= 2.0;
         price_hi = price_at(hi);
         expand += 1;
     }
-    let price_lo = price_at(lo);
     if !price_lo.is_finite() || !price_hi.is_finite() {
         return Err(FinanceError::Unsolvable {
             message: "model price non-finite during IV solve",

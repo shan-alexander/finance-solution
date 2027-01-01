@@ -146,7 +146,7 @@ pub fn sortino_ratio(returns: &[f64], target: f64) -> FinanceResult<f64> {
     Ok((mean - target) / dd)
 }
 
-/// Maximum peak-to-trough drawdown over a positive price series (most negative fraction).
+/// Maximum peak-to-trough drawdown over a positive price series (positive fraction, 0.25 = 25%).
 ///
 /// # Examples
 /// ```
@@ -250,14 +250,18 @@ pub fn rolling_max_drawdown(prices: &[f64]) -> FinanceResult<Vec<f64>> {
 ///     Err(FinanceError::Unsolvable { .. })
 /// ));
 /// match beta(&[0.1, 0.2], &[0.1]) {
-///     Err(FinanceError::Unsolvable { message }) => assert!(message.contains("equal length")),
-///     other => panic!("expected Unsolvable, got {other:?}"),
+///     Err(FinanceError::LengthMismatch { context, .. }) => {
+///         assert!(context.contains("beta"));
+///     }
+///     other => panic!("expected LengthMismatch, got {other:?}"),
 /// }
 /// ```
 pub fn beta(asset_returns: &[f64], market_returns: &[f64]) -> FinanceResult<f64> {
     if asset_returns.len() != market_returns.len() {
-        return Err(FinanceError::Unsolvable {
-            message: "beta requires asset and market return series of equal length",
+        return Err(FinanceError::LengthMismatch {
+            left: asset_returns.len(),
+            right: market_returns.len(),
+            context: "beta asset/market returns",
         });
     }
     if asset_returns.len() < 2 {
@@ -396,7 +400,7 @@ pub fn calmar_ratio_periods(prices: &[f64], periods_per_year: f64) -> FinanceRes
 
 /// Ulcer index: `sqrt(mean of squared percentage drawdowns)` (Martin).
 ///
-/// Uses [`drawdown_series`] fractions (≤ 0), converted to percent points before squaring.
+/// Uses [`drawdown_series`] fractions (≥ 0), converted to percent points before squaring.
 /// Higher Ulcer ⇒ more painful path; often paired with return for “Ulcer Performance”.
 pub fn ulcer_index(prices: &[f64]) -> FinanceResult<f64> {
     let dd = drawdown_series(prices)?;
@@ -429,8 +433,10 @@ pub fn ulcer_index(prices: &[f64]) -> FinanceResult<f64> {
 /// ```
 pub fn correlation(x: &[f64], y: &[f64]) -> FinanceResult<f64> {
     if x.len() != y.len() {
-        return Err(FinanceError::Unsolvable {
-            message: "correlation requires equal-length series",
+        return Err(FinanceError::LengthMismatch {
+            left: x.len(),
+            right: y.len(),
+            context: "correlation",
         });
     }
     if x.len() < 2 {

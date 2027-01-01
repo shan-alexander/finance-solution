@@ -494,7 +494,7 @@ impl CashflowSeries {
 }
 
 impl Deref for CashflowSeries {
-    type Target = Vec<CashflowPeriod>;
+    type Target = [CashflowPeriod];
 
     fn deref(&self) -> &Self::Target {
         &self.0

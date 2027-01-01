@@ -116,7 +116,7 @@ pub enum FinanceError {
         periods: u32,
         message: &'static str,
     },
-    /// A required money amount was zero (or subnormal) when a nonzero value is required.
+    /// A required money amount was zero when a nonzero value is required.
     ZeroValue { field: &'static str },
     /// Present and future value have the same sign when opposite signs are required.
     SameSignValues {
@@ -135,6 +135,8 @@ pub enum FinanceError {
         right: usize,
         context: &'static str,
     },
+    /// A price (spot, strike, bar close, …) was non-positive or otherwise invalid.
+    InvalidPrice { field: &'static str, value: f64 },
 }
 
 impl FinanceError {
@@ -150,6 +152,7 @@ impl FinanceError {
             FinanceError::InvalidCashflow { .. } => "invalid_cashflow",
             FinanceError::EmptyInput { .. } => "empty_input",
             FinanceError::LengthMismatch { .. } => "length_mismatch",
+            FinanceError::InvalidPrice { .. } => "invalid_price",
         }
     }
 }
@@ -197,6 +200,9 @@ impl fmt::Display for FinanceError {
                 context,
             } => {
                 write!(f, "{context}: length mismatch ({left} vs {right})")
+            }
+            FinanceError::InvalidPrice { field, value } => {
+                write!(f, "{field} must be strictly positive; got {value}")
             }
         }
     }
@@ -246,15 +252,14 @@ pub(crate) fn require_money(field: &'static str, value: f64) -> FinanceResult<()
 pub(crate) fn require_positive(field: &'static str, value: f64) -> FinanceResult<()> {
     require_finite(field, value)?;
     if value <= 0.0 {
-        Err(FinanceError::InvalidCashflow {
-            message: "value must be strictly positive",
-        })
+        Err(FinanceError::InvalidPrice { field, value })
     } else {
         Ok(())
     }
 }
 
 /// Ensure a slice is non-empty.
+#[allow(dead_code)]
 pub(crate) fn require_nonempty<T>(what: &'static str, items: &[T]) -> FinanceResult<()> {
     if items.is_empty() {
         Err(FinanceError::EmptyInput { what })

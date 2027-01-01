@@ -75,8 +75,6 @@
 //! symbolic_formula: "n = ln(fv / pv) / r",
 //! ```
 
-// use log::warn;
-
 use super::tvm::*;
 
 /// Returns the number of periods given a periodic rate along with the present and future values,

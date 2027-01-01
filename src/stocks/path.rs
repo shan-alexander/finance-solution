@@ -178,9 +178,18 @@ impl PricePathSolution {
     pub fn volatility_annualized(&self) -> Option<f64> {
         self.volatility_annualized
     }
-    /// `None` if volatility undefined or zero.
+    /// Period-unit Sharpe `(mean − rf) / vol`. Not annualized.
+    ///
+    /// `None` if volatility undefined or zero. For a √ppy-scaled figure see
+    /// [`Self::sharpe_ratio_annualized`].
     pub fn sharpe_ratio(&self) -> Option<f64> {
         self.sharpe_ratio
+    }
+
+    /// `sharpe_ratio * sqrt(periods_per_year)` when Sharpe is defined.
+    pub fn sharpe_ratio_annualized(&self) -> Option<f64> {
+        self.sharpe_ratio
+            .map(|s| s * self.options.periods_per_year.sqrt())
     }
     /// `None` if no downside observations vs target (or vol path too short).
     pub fn sortino_ratio(&self) -> Option<f64> {
@@ -399,7 +408,7 @@ impl PricePathSeries {
 }
 
 impl Deref for PricePathSeries {
-    type Target = Vec<PricePathPeriod>;
+    type Target = [PricePathPeriod];
 
     fn deref(&self) -> &Self::Target {
         &self.0

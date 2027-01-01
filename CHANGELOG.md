@@ -7,17 +7,60 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Fixed
-
-- CRR `crr_price`, `crr_greeks`, `crr_solution`, and their `ValidatedCrr` wrappers reject NaN or infinite computed prices and Greeks
-
 ### Planned (later)
 
 - BAW / other American approximations
 - Optional PDE / Monte Carlo
 - Futures linear fair-value / basis helpers
-- Further Wave B TA: StochRSI, PPO/APO, …
 - More risk / portfolio helpers as needed
+
+## [0.6.0] — 2026-12-31
+
+Correctness, API hygiene, CRR layout, GMMA, and IBKR TWS Advanced Charts coverage, rebased onto 0.5.2 plus the Black ’76 / Garman–Kohlhagen / CRR non-finite result checks. See `temp_fix.md` for the review follow-through list and `ROADMAP.md` for indicator coverage.
+
+### Fixed
+
+- American CRR at σ=0 now takes `max(european, intrinsic)` (early exercise)
+- Black ’76 calendar theta uses `+rV` with F held fixed (was `−rV`)
+- `net_present_value_schedule` discounts along the product of period rates (forward curve)
+- Annuity-due accumulator matches the closed form
+- Annuity solution structs store the matching annuity PV/FV (not a lump-sum of the other)
+- CRR IV no longer clamps p\*; illegal probes return NaN
+- `convert_apr_to_ear` errors when `1 + APR/n < 0`
+- NPV schedule discounting at **-100%** still reports `FinanceError::InvalidRate` on the forward curve
+- Brent sign test uses signs, not `fa * fb`
+- `present_value_schedule` treats zero FV as `== 0.0`, not `!is_normal()`
+- Close must lie in `[low, high]` on H/L/C bars
+- `simple_return` / `log_return` use `FinanceError::InvalidPrice`
+- Black ’76, Garman–Kohlhagen, and CRR public price / Greeks / solution paths reject NaN or infinite computed results (`FinanceError::NonFinite`)
+
+### Changed
+
+- CRR tree: ping-pong two buffers; stock via `exp((2j−n)σ√Δt)`
+- Keltner batch = `KeltnerState` (same path as stream)
+- Series types `Deref` to `[T]`, not `Vec<T>`
+- `PaymentSolution` / `PaymentSeries`: explicit getters / `AsRef` (no Deref-as-inheritance)
+- `ipmt` / `ppmt` / `CUM*` walk a scalar recurrence (no formula-string series)
+- Removed crate-level `#![allow(dead_code)]` and `pub use float_cmp` / `num_format`
+- Removed `log::warn` from valid math; dropped unused `log` dependency
+- `TvmSolution::*_vary_compounding_periods` uses discrete compounding for n-period rows
+- `ta::ring` is crate-private
+- `ValidatedBsm` / `ValidatedCrr` / `ValidatedBlack76` call unchecked kernels after construction, then still reject non-finite computed prices and Greeks
+
+### Added
+
+- `finance_solution::prelude`
+- `FinanceError::InvalidPrice`
+- `CrrState`
+- GMMA (`gmma` / `GmmaState` / `GmmaParams::standard`)
+- Ichimoku Cloud (`ichimoku` / `IchimokuState` / `IchimokuParams::standard`)
+- Accumulation/Distribution, Chaikin Money Flow, Chaikin Oscillator, Force Index
+- Oscillators: StochRSI, TSI, CMO, PPO/APO, RMI, Connors RSI
+- Extra averages: ALMA, McGinley Dynamic, envelopes, Bollinger Band Width, MA crossover helper
+- Cycle / trend: Coppock, DPO, ZigZag, Elder-Ray, KST, Choppiness Index
+- Remaining TWS studies: Awesome/Accelerator, ASI, Intraday Intensity/%, Ease of Movement, Pivot Points, 52-week High/Low, rolling correlation
+- `PricePathSolution::sharpe_ratio_annualized`
+- `ROADMAP.md` — IBKR TWS Advanced Charts indicator coverage
 
 ## [0.5.2] — 2026-12-30
 

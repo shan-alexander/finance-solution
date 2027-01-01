@@ -1,11 +1,11 @@
 [package]
 name = "finance-solution"
-version = "0.5.2"
+version = "0.6.0"
 authors = ["Shan Newton <shan.alexander2020@gmail.com>", "David Thureson <David.G.Thureson@gmail.com>"]
 edition = "2021"
 rust-version = "1.70"
 license = "MIT"
-description = "Finance math: TVM, cashflow, amortization, equity path metrics, technical analysis (SMA/EMA/WMA/HMA/RMA/DEMA/TEMA/KAMA/MACD, BB/Keltner/Donchian/Stoch/VWAP/RVOL/RSI/ATR/LinReg, WillR/OBV/CCI/ADX/MOM/MFI/Supertrend/SAR), risk (Sharpe/Sortino/Calmar/Ulcer/IR), and options (BSM, Black76, GK, CRR American) with Result-only APIs and incremental state."
+description = "Finance math: TVM, cashflow, amortization, equity path metrics, technical analysis (averages, oscillators, channels, Ichimoku, volume, cycle/trend, pivots), risk (Sharpe/Sortino/Calmar/Ulcer/IR), and options (BSM, Black76, GK, CRR American) with Result-only APIs and incremental state."
 repository = "https://github.com/shan-alexander/finance-solution"
 documentation = "https://docs.rs/finance-solution"
 readme = "README.md"
@@ -22,7 +22,6 @@ exclude = [
 
 [dependencies]
 float-cmp = "0.10"
-log = "0.4"
 num-format = "0.4"
 itertools = "0.15"
 

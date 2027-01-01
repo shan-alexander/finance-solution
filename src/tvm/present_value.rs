@@ -60,7 +60,6 @@
 //! formula: "24337.6128 = 50000.0000 / 2.718282^(0.015000 * 48)",
 //! symbolic_formula: "pv = fv / e^(rt)",
 //! ```
-use log::warn;
 
 use super::tvm::*;
 
@@ -129,7 +128,7 @@ use super::tvm::*;
 /// # Errors
 /// Returns [`FinanceError::InvalidRate`] if `rate < -1.0`, or if `rate == -1.0` with periodic
 /// compounding over a positive number of periods; [`FinanceError::ZeroValue`] if
-/// `future_value` is zero/subnormal, or [`FinanceError::NonFinite`] for non-finite values.
+/// `future_value` is zero, or [`FinanceError::NonFinite`] for non-finite values.
 ///
 /// # Examples
 /// ```
@@ -385,7 +384,7 @@ where
     let future_value = future_value.into();
     crate::util::error::require_rates(rates)?;
     crate::util::error::require_money("future_value", future_value)?;
-    if !future_value.is_normal() {
+    if future_value == 0.0 {
         return Err(crate::FinanceError::ZeroValue {
             field: "future_value",
         });
@@ -491,17 +490,10 @@ pub(crate) fn present_value_internal(
 ) -> crate::FinanceResult<f64> {
     crate::util::error::require_rate(rate)?;
     crate::util::error::require_money("future_value", future_value)?;
-    if !future_value.is_normal() {
+    if future_value == 0.0 {
         return Err(crate::FinanceError::ZeroValue {
             field: "future_value",
         });
-    }
-    if rate.abs() > 1.0 {
-        warn!(
-            "You provided a periodic rate ({}) greater than 1. Are you sure you expect a {}% return?",
-            rate,
-            rate * 100.0
-        );
     }
     let present_value = if continuous_compounding {
         -future_value / std::f64::consts::E.powf(rate * periods)
@@ -697,7 +689,7 @@ mod tests {
         assert_approx_equal!(pv_manual_cont, solution.present_value());
         assert_approx_equal!(fv, solution.future_value());
 
-        let rates = initialized_vector(n as usize, r);
+        let rates = vec![r; n as usize];
 
         // Schedule solution.
         let solution = present_value_schedule_solution(&rates, fv).unwrap();

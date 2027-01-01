@@ -163,12 +163,10 @@
 //!
 //! > <img src="http://i.upmath.me/svg/pmt%20%3D%20%7B%5Cleft%5C%7B%5Cleft%5Bpv%20%5Ctimes%20%5Cleft(1%2Br%5Cright)%5En%5Cright%5D%2Bfv%5Cright%5C%7D%20%5Ctimes%20-r%20%5Cover%20%5Cleft%5B%5Cleft(1%2Br%5Cright)%5En%20-%201%5Cright%5D%20%5Ctextcolor%7Bblue%7D%7B%5Ctimes%20(1%2Br)%7D%7D" />
 //!
-use log::warn;
 
 // Import needed for the function references in the Rustdoc comments.
 #[allow(unused_imports)]
 use crate::*;
-use std::ops::Deref;
 
 const RUN_PAYMENT_INVARIANTS: bool = false;
 
@@ -290,7 +288,7 @@ impl PaymentSolution {
         }
         let payment_series = PaymentSeries::new(CashflowSeries::new(series));
         if RUN_PAYMENT_INVARIANTS {
-            payment_series.invariant(self);
+            payment_series.invariant(self.as_ref());
         }
         payment_series
     }
@@ -443,11 +441,45 @@ impl PaymentSolution {
     }
 }
 
-impl Deref for PaymentSolution {
-    type Target = CashflowSolution;
-
-    fn deref(&self) -> &Self::Target {
+impl AsRef<CashflowSolution> for PaymentSolution {
+    fn as_ref(&self) -> &CashflowSolution {
         &self.0
+    }
+}
+
+impl PaymentSolution {
+    pub fn calculated_field(&self) -> &crate::CashflowVariable {
+        self.0.calculated_field()
+    }
+    pub fn rate(&self) -> f64 {
+        self.0.rate()
+    }
+    pub fn periods(&self) -> u32 {
+        self.0.periods()
+    }
+    pub fn present_value(&self) -> f64 {
+        self.0.present_value()
+    }
+    pub fn future_value(&self) -> f64 {
+        self.0.future_value()
+    }
+    pub fn due_at_beginning(&self) -> bool {
+        self.0.due_at_beginning()
+    }
+    pub fn payment(&self) -> f64 {
+        self.0.payment()
+    }
+    pub fn sum_of_payments(&self) -> f64 {
+        self.0.sum_of_payments()
+    }
+    pub fn sum_of_interest(&self) -> f64 {
+        self.0.sum_of_interest()
+    }
+    pub fn formula(&self) -> &str {
+        self.0.formula()
+    }
+    pub fn symbolic_formula(&self) -> &str {
+        self.0.symbolic_formula()
     }
 }
 
@@ -544,11 +576,63 @@ impl PaymentSeries {
     }
 }
 
-impl Deref for PaymentSeries {
-    type Target = CashflowSeries;
+impl AsRef<CashflowSeries> for PaymentSeries {
+    fn as_ref(&self) -> &CashflowSeries {
+        &self.0
+    }
+}
+
+impl std::ops::Deref for PaymentSeries {
+    type Target = [crate::CashflowPeriod];
 
     fn deref(&self) -> &Self::Target {
         &self.0
+    }
+}
+
+impl PaymentSeries {
+    pub fn filter<P>(&self, predicate: P) -> crate::CashflowSeries
+    where
+        P: Fn(&&crate::CashflowPeriod) -> bool,
+    {
+        self.0.filter(predicate)
+    }
+
+    pub fn print_table(&self, include_running_totals: bool, include_remaining_amounts: bool) {
+        self.0
+            .print_table(include_running_totals, include_remaining_amounts)
+    }
+
+    pub fn print_table_locale(
+        &self,
+        include_running_totals: bool,
+        include_remaining_amounts: bool,
+        locale: &num_format::Locale,
+        precision: usize,
+    ) {
+        self.0.print_table_locale(
+            include_running_totals,
+            include_remaining_amounts,
+            locale,
+            precision,
+        )
+    }
+
+    pub(crate) fn print_ab_comparison_locale_opt(
+        &self,
+        other: &PaymentSeries,
+        include_running_totals: bool,
+        include_remaining_amounts: bool,
+        locale: Option<&num_format::Locale>,
+        precision: Option<usize>,
+    ) {
+        self.0.print_ab_comparison_locale_opt(
+            other.as_ref(),
+            include_running_totals,
+            include_remaining_amounts,
+            locale,
+            precision,
+        )
     }
 }
 
@@ -735,13 +819,6 @@ where
     crate::util::error::require_rate_gt_minus_one(rate)?;
     crate::util::error::require_finite("present_value", present_value)?;
     crate::util::error::require_finite("future_value", future_value)?;
-    if rate > 1.0 {
-        warn!(
-            "You provided a periodic rate ({}) greater than 1. Are you sure you expect a {}% return?",
-            rate,
-            rate * 100.0
-        );
-    }
     if periods == 0 && present_value + future_value != 0.0 {
         return Err(crate::FinanceError::Unsolvable {
             message: "no periods and present + future value is nonzero; cannot calculate payment",
@@ -1256,17 +1333,18 @@ mod tests {
     }
     */
 
+    #[allow(dead_code)]
     fn run_payment_invariants(solution: &PaymentSolution, series: &PaymentSeries) {
         // Display the solution and series only if either one fails its invariant.
         let result = std::panic::catch_unwind(|| {
             solution.invariant();
-            series.invariant(solution);
+            series.invariant(solution.as_ref());
         });
         //bg!(&result);
         if result.is_err() {
             dbg!(&solution, &series);
             solution.invariant();
-            series.invariant(solution);
+            series.invariant(solution.as_ref());
         }
     }
 

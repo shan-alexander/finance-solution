@@ -7,7 +7,11 @@ pub fn norm_pdf(x: f64) -> f64 {
     INV_SQRT_2PI * (-0.5 * x * x).exp()
 }
 
-/// Φ(x) — standard normal CDF (Abramowitz & Stegun 26.2.17 style).
+/// Φ(x) — standard normal CDF (Abramowitz & Stegun 26.2.17).
+///
+/// Absolute error is typically ≲ 7.5×10⁻⁸. Desk-grade vol surfaces may later
+/// swap this for Hart/`erfc`; prices at this accuracy are fine for teaching and
+/// most European vanillas.
 #[inline]
 pub fn norm_cdf(x: f64) -> f64 {
     if x.is_nan() {

@@ -21,9 +21,13 @@ In the v0.0.0 release, this library was geared only towards the basic financial 
 
 > The v0.3.0 release added the **`derivatives`** module (European Black–Scholes–Merton price, Greeks ΔΓθνρ, implied vol, put–call parity helpers, `BsmState`) plus a real 1m OHLCV example joining underlier TA with a BSM snapshot.
 
-> **Current Status:** **0.5.1** (edition 2021, MSRV 1.70). Same surface as 0.5.0 (TVM → TA → options/CRR; Wave A desk TA; DEMA/TEMA/RMA/KAMA; Calmar/Ulcer/IR/trade stats; hot-window slides; batch = stream). Public math remains **Result-only**. Math library only (not a feed/engine).
+> The v0.4.0 release added Black ’76, Garman–Kohlhagen, CRR American/European trees, Brent implied vol, and more TA. v0.4.2 made TA hot windows O(1) / amortized O(1) and made batch series use the same `*State` path as streaming.
 
-## Modules (0.5 layout)
+> The v0.5.0 release added Wave A desk TA (Williams %R, CCI, MOM/ROC, ADX, Supertrend, SAR) and risk helpers. v0.5.2 hardened Result-only math: checked TVM series, continuous negative APR/EAR, and non-finite BSM / Garman–Kohlhagen results.
+
+> **Current Status:** **0.6.0** (edition 2021, MSRV 1.70). Formula fixes (CRR American σ=0, Black ’76 theta, NPV forward curve, continuous negative APR, annuity due), CRR ping-pong buffers and `CrrState`, GMMA, Ichimoku, A/D family, oscillators, extra averages, cycle/trend studies, remaining TWS studies (AO/AC, ASI, III/II%, EOM, pivots, 52-week high/low, rolling correlation), `prelude`. Black ’76, Garman–Kohlhagen, and CRR reject non-finite computed prices and Greeks. Public math remains **Result-only**. Math library only (not a feed/engine). See `ROADMAP.md` for IBKR TWS indicator coverage.
+
+## Modules (0.6 layout)
 
 | Module | Contents |
 |--------|----------|
@@ -33,7 +37,7 @@ In the v0.0.0 release, this library was geared only towards the basic financial 
 | `amortization` | Solution/series/tables + PPMT, IPMT, CUMPRINC, CUMIPMT |
 | `returns` | Doubling rules: solution + comparison tables (72/70/69 vs exact) |
 | `stocks` | Price-path solution/series/tables; returns, vol, Sharpe, Sortino, beta, drawdowns |
-| `stocks::ta` | SMA/EMA/WMA/HMA/RMA/DEMA/TEMA/KAMA, Stoch, MACD, BB, Keltner, Donchian, VWAP, RVOL, RSI, ATR, LinReg, WillR, OBV, CCI, ADX, MOM/ROC, MFI, Supertrend, SAR, NATR (+ `*State`) |
+| `stocks::ta` | SMA/EMA/WMA/HMA/RMA/DEMA/TEMA/KAMA, **GMMA**, **ALMA**, **McGinley**, **Ichimoku**, Stoch, **StochRSI**, MACD, **PPO/APO**, **TSI**, **CMO**, **RMI**, **Connors RSI**, BB, **BB width**, **Envelope**, **MA crossover**, Keltner, Donchian, VWAP, RVOL, RSI, ATR, LinReg, WillR, OBV, **A/D**, **CMF**, **Chaikin Osc**, **Force Index**, CCI, ADX, MOM/ROC, MFI, Supertrend, SAR, NATR, **Coppock**, **DPO**, **ZigZag**, **Elder-Ray**, **KST**, **Choppiness**, **AO/AC**, **ASI**, **III/II%**, **EOM**, **Pivots**, **52-week High/Low**, **rolling correlation** (+ `*State`) |
 | `stocks::risk` | Vol, Sharpe, Sortino, max DD, beta, Calmar, Ulcer, correlation, IR, trade PF/expectancy |
 | `derivatives` | BSM (+ cross Greeks), Black ’76, Garman–Kohlhagen, CRR American/European tree + American IV; live `*State` |
 | `util` | `FinanceError`, `FinanceResult`, domain newtypes (`Rate`, `PeriodLength`, …) |
@@ -137,7 +141,14 @@ let bb = ValidatedBollinger::new(BB_20_2).expect("params");
 
 Common stochastic packs: `StochasticParams::fast(9, 3)`, `fast(14, 3)`, `full(14, 3, 3)`,
 `full(60, 10, 1)`. Same idea for MACD, Bollinger, Keltner, Donchian, VWAP, RVOL, RSI, ATR,
-WMA/HMA, LinReg — see `stocks::ta` rustdoc.
+WMA/HMA, LinReg, Ichimoku, GMMA, and the other `stocks::ta` studies — see the module rustdoc
+and `ROADMAP.md`.
+
+**Warm-up.** Output length equals input length. A 20-bar SMA cannot produce a value until 20
+closes exist, so the first 19 slots are `None`. Index `i` still lines up with bar `i`, and
+solution tables print those slots as `n/a`. Streaming `push` returns the same `Option`.
+`None` is also used later when a bar is undefined for another reason (flat range, zero
+window volume, zero-variance correlation).
 
 ### Options — closed forms + CRR tree (BSM / Black ’76 / GK / American)
 
@@ -331,8 +342,9 @@ impl SymbolPipeline {
 **Maximum control:** continue multi-day series (never reset), or reset VWAP/RVOL at open, or
 rebuild state from a sliced history. All of that is **your** policy; we only expose the levers.
 
-State is parity-tested against batch series (see `stocks::ta::state` tests). Also:
-`SmaState`, `BollingerState`, `KeltnerState`, `RvolState`.
+State is parity-tested against batch series (see `stocks::ta::state` tests). Every public
+TA indicator has a matching `*State` (`push` / `push_bars` / `from_history`). Warm-up
+`push` results are `None` until the window is full.
 
 ### Parameter order (when possible)
 

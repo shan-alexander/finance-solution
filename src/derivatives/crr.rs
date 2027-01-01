@@ -237,6 +237,7 @@ pub struct ValidatedCrr {
 impl ValidatedCrr {
     pub fn new(params: CrrParams) -> FinanceResult<Self> {
         validate_crr_params(params)?;
+        ensure_risk_neutral_prob(params)?;
         Ok(Self { params })
     }
 
@@ -253,7 +254,9 @@ impl ValidatedCrr {
     /// assert!(ValidatedCrr::new(p).unwrap().price(OptionType::Call).unwrap() > 0.0);
     /// ```
     pub fn price(self, option_type: OptionType) -> FinanceResult<f64> {
-        crr_price(self.params, option_type)
+        let price = price_unchecked(self.params, option_type).0;
+        require_finite("crr_price", price)?;
+        Ok(price)
     }
 
     /// Computes the tree Greeks. See [`crr_greeks`] for errors, including non-finite computed Greeks.
@@ -428,9 +431,8 @@ pub fn tree_implied_vol(
     market_price: f64,
 ) -> FinanceResult<f64> {
     validate_crr_params(params)?;
-    ensure_risk_neutral_prob(params)?;
-    // Note: IV path varies σ; intermediate probes may briefly leave the p* interval and
-    // use a defensive clamp inside the tree. Extreme market_price fails the root finder.
+    // Seed `params.vol` is unused by the solver; do not reject a legal IV because a
+    // dummy σ made p* illegal. Probes that leave [0, 1] return NaN (no clamp).
     require_finite("market_price", market_price)?;
     if market_price < 0.0 {
         return Err(FinanceError::Unsolvable {
@@ -475,6 +477,62 @@ pub fn american_implied_vol(
     market_price: f64,
 ) -> FinanceResult<f64> {
     tree_implied_vol(params, option_type, market_price)
+}
+
+/// Live CRR contract — same role as [`crate::derivatives::BsmState`] for the tree.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CrrState {
+    params: CrrParams,
+    option_type: OptionType,
+}
+
+impl CrrState {
+    pub fn new(params: CrrParams, option_type: OptionType) -> FinanceResult<Self> {
+        validate_crr_params(params)?;
+        ensure_risk_neutral_prob(params)?;
+        Ok(Self {
+            params,
+            option_type,
+        })
+    }
+
+    pub fn params(&self) -> CrrParams {
+        self.params
+    }
+
+    pub fn option_type(&self) -> OptionType {
+        self.option_type
+    }
+
+    pub fn set_spot(&mut self, spot: f64) -> FinanceResult<()> {
+        let mut p = self.params;
+        p.spot = spot;
+        validate_crr_params(p)?;
+        ensure_risk_neutral_prob(p)?;
+        self.params = p;
+        Ok(())
+    }
+
+    pub fn set_vol(&mut self, vol: f64) -> FinanceResult<()> {
+        let mut p = self.params;
+        p.vol = vol;
+        validate_crr_params(p)?;
+        ensure_risk_neutral_prob(p)?;
+        self.params = p;
+        Ok(())
+    }
+
+    pub fn price(&self) -> FinanceResult<f64> {
+        let price = price_unchecked(self.params, self.option_type).0;
+        require_finite("crr_price", price)?;
+        Ok(price)
+    }
+
+    pub fn greeks(&self) -> FinanceResult<CrrGreeks> {
+        let greeks = greeks_unchecked(self.params, self.option_type);
+        check_greeks(&greeks)?;
+        Ok(greeks)
+    }
 }
 
 fn validate_crr_params(p: CrrParams) -> FinanceResult<()> {
@@ -662,7 +720,13 @@ fn tree_core_full(p: CrrParams, option_type: OptionType, capture: bool) -> TreeR
     if p.vol == 0.0 {
         let f = p.spot * ((p.rate - p.dividend_yield) * p.time_years).exp();
         let disc = (-p.rate * p.time_years).exp();
-        let px = disc * payoff(f, p.strike, option_type);
+        let european = disc * payoff(f, p.strike, option_type);
+        // American can exercise immediately; do not skip that premium.
+        let px = if p.style.is_american() {
+            european.max(payoff(p.spot, p.strike, option_type))
+        } else {
+            european
+        };
         return TreeResult {
             price: px,
             step1: None,
@@ -674,68 +738,88 @@ fn tree_core_full(p: CrrParams, option_type: OptionType, capture: bool) -> TreeR
     }
 
     let dt = p.time_years / n as f64;
-    let u = (p.vol * dt.sqrt()).exp();
+    let x = p.vol * dt.sqrt(); // σ√Δt; u = e^x, S·u^j·d^{k-j} = S·exp((2j-k)x)
+    let u = x.exp();
     let d = 1.0 / u;
     let a = ((p.rate - p.dividend_yield) * dt).exp();
     let denom = u - d;
-    // Caller should have run ensure_risk_neutral_prob; keep a defensive clamp only
-    // for IV intermediate probes that may briefly leave the interval.
-    let p_star = if denom <= 0.0 {
-        0.5
-    } else {
-        ((a - d) / denom).clamp(0.0, 1.0)
-    };
+    if denom <= 0.0 {
+        return TreeResult {
+            price: f64::NAN,
+            step1: None,
+            step2: None,
+            u,
+            d,
+            nodes: Vec::new(),
+        };
+    }
+    let p_star = (a - d) / denom;
+    if !(0.0..=1.0).contains(&p_star) {
+        // No silent clamp: IV / FD vega must see a failed probe, not a biased tree.
+        return TreeResult {
+            price: f64::NAN,
+            step1: None,
+            step2: None,
+            u,
+            d,
+            nodes: Vec::new(),
+        };
+    }
     let disc = (-p.rate * dt).exp();
     let q_star = 1.0 - p_star;
 
-    // Terminal (step n): index j = number of up moves
-    let mut v: Vec<f64> = (0..=n)
-        .map(|j| {
-            let s = p.spot * u.powi(j as i32) * d.powi((n - j) as i32);
-            payoff(s, p.strike, option_type)
-        })
-        .collect();
+    // Ping-pong two buffers of length N+1 (no per-layer allocation).
+    let mut buf_a = vec![0.0; n + 1];
+    let mut buf_b = vec![0.0; n + 1];
+    for j in 0..=n {
+        let s = p.spot * ((2.0 * j as f64 - n as f64) * x).exp();
+        buf_a[j] = payoff(s, p.strike, option_type);
+    }
 
     let mut nodes = Vec::new();
     if capture {
         for j in 0..=n {
-            let s = p.spot * u.powi(j as i32) * d.powi((n - j) as i32);
+            let s = p.spot * ((2.0 * j as f64 - n as f64) * x).exp();
             let ex = payoff(s, p.strike, option_type);
             nodes.push(CrrNode {
                 step: n,
                 up_moves: j,
                 stock: s,
-                option: v[j],
+                option: buf_a[j],
                 exercise: ex,
-                continuation: v[j],
+                continuation: buf_a[j],
                 early_exercise: false,
             });
         }
     }
 
-    // When N=1 terminal *is* step 1; when N=2 terminal *is* step 2.
-    let mut step1 = if n == 1 && v.len() >= 2 {
-        Some((v[0], v[1]))
+    let mut step1 = if n == 1 {
+        Some((buf_a[0], buf_a[1]))
     } else {
         None
     };
-    let mut step2 = if n == 2 && v.len() >= 3 {
-        Some((v[0], v[1], v[2]))
+    let mut step2 = if n == 2 {
+        Some((buf_a[0], buf_a[1], buf_a[2]))
     } else {
         None
     };
 
+    let mut use_a = true;
     for step in (0..n).rev() {
-        let mut next = vec![0.0; step + 1];
+        let (cur, nxt) = if use_a {
+            (&buf_a, &mut buf_b)
+        } else {
+            (&buf_b, &mut buf_a)
+        };
         for j in 0..=step {
-            let s = p.spot * u.powi(j as i32) * d.powi((step - j) as i32);
-            let cont = disc * (p_star * v[j + 1] + q_star * v[j]);
+            let s = p.spot * ((2.0 * j as f64 - step as f64) * x).exp();
+            let cont = disc * (p_star * cur[j + 1] + q_star * cur[j]);
             let ex = payoff(s, p.strike, option_type);
             let val = match p.style {
                 ExerciseStyle::European => cont,
                 ExerciseStyle::American => cont.max(ex),
             };
-            next[j] = val;
+            nxt[j] = val;
             if capture {
                 nodes.push(CrrNode {
                     step,
@@ -748,16 +832,17 @@ fn tree_core_full(p: CrrParams, option_type: OptionType, capture: bool) -> TreeR
                 });
             }
         }
-        v = next;
-        if step == 1 && v.len() >= 2 {
-            step1 = Some((v[0], v[1]));
+        use_a = !use_a;
+        let cur_now: &[f64] = if use_a { &buf_a } else { &buf_b };
+        if step == 1 {
+            step1 = Some((cur_now[0], cur_now[1]));
         }
-        if step == 2 && v.len() >= 3 {
-            step2 = Some((v[0], v[1], v[2]));
+        if step == 2 {
+            step2 = Some((cur_now[0], cur_now[1], cur_now[2]));
         }
     }
 
-    let price = v[0];
+    let price = if use_a { buf_a[0] } else { buf_b[0] };
     if capture {
         nodes.sort_by(|a, b| a.step.cmp(&b.step).then(a.up_moves.cmp(&b.up_moves)));
     }
@@ -854,6 +939,27 @@ mod tests {
         assert!(sol.price > 0.0);
         // Node count = sum_{k=0}^{N} (k+1) = (N+1)(N+2)/2
         assert_eq!(sol.nodes.len(), (3 + 1) * (3 + 2) / 2);
+    }
+
+    #[test]
+    fn american_put_vol0_at_least_intrinsic() {
+        let p = CrrParams::new(
+            90.0,
+            100.0,
+            1.0,
+            0.05,
+            0.0,
+            0.0,
+            50,
+            ExerciseStyle::American,
+        );
+        let am = crr_price(p, OptionType::Put).unwrap();
+        assert!(
+            am + 1e-12 >= 10.0,
+            "american put σ=0 must be ≥ intrinsic 10, got {am}"
+        );
+        let eu = crr_price(p.with_style(ExerciseStyle::European), OptionType::Put).unwrap();
+        assert!(am + 1e-12 >= eu);
     }
 
     #[test]
@@ -1009,6 +1115,8 @@ mod nonfinite_result_tests {
                     ValidatedCrr::new(p).unwrap().price(OptionType::Put),
                     "crr_price",
                 );
+                let state = CrrState::new(p, OptionType::Put).unwrap();
+                nonfinite(state.price(), "crr_price");
                 nonfinite(crr_solution(p, OptionType::Put), "crr_price");
                 nonfinite(crr_price(p, OptionType::Call), "crr_price");
             }
@@ -1056,6 +1164,8 @@ mod nonfinite_result_tests {
             ValidatedCrr::new(p).unwrap().greeks(OptionType::Call),
             "crr_greeks.vega",
         );
+        let state = CrrState::new(p, OptionType::Call).unwrap();
+        nonfinite(state.greeks(), "crr_greeks.vega");
 
         let q = CrrParams {
             time_years: 1e307,

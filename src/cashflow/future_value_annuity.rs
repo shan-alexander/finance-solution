@@ -39,13 +39,10 @@
 //! ```
 //!
 
-// to-do: add "use log::warn;" and helper logs
-
 // Needed for the Rustdoc comments and module.
 use crate::assert_approx_equal;
 use crate::cashflow::*;
-use crate::future_value::future_value;
-use crate::present_value::present_value;
+use crate::present_value_annuity;
 
 fn check_future_value_annuity_parameters(
     rate: f64,
@@ -232,7 +229,7 @@ where
             "-annuity * (1. + rate) * (((1. + rate).powf(periods) - 1.) / rate);".to_string(),
         ),
     };
-    let pv = present_value(rate, periods, fv, false)?;
+    let pv = present_value_annuity(rate, periods, annuity, timing)?;
     Ok(CashflowSolution::new(
         fvann_type,
         rate,

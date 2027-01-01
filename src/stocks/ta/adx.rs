@@ -13,9 +13,10 @@
 //! ADX = Wilder smooth of DX (first ADX = SMA of first N DX values)
 //! ```
 //!
-//! Warm-up: first bar has no prior close (TR = H−L; DM from first change needs bar 1).  
-//! First DI/DX at index `N−1` after N TR/DM samples; first ADX after N DX values
-//! (index roughly `2N−2` on a continuous path).
+//! Warm-up: first bar has no prior close (TR = H−L; **+DM/−DM = 0 on bar 0** and that
+//! zero is included in the first Wilder SMA seed — some platforms start DM at bar 1).  
+//! First DI/DX at index `N−1` after N TR/DM samples; first ADX after N **defined** DX
+//! values (flats that skip DX shift the calendar alignment).
 //!
 //! ---
 //!

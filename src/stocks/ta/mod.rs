@@ -68,6 +68,8 @@
 //! | Indicator | Params / presets | Series | Solution + table |
 //! |-----------|------------------|--------|------------------|
 //! | SMA / EMA / WMA / HMA | `period` | [`sma`], [`ema`], [`wma`], [`hma`] (+ `*State`) | — |
+//! | GMMA | [`GmmaParams::standard`] (3–15 / 30–60) | [`gmma`] | — |
+//! | Ichimoku | [`IchimokuParams::standard`] (9,26,52,26) | [`ichimoku`] | [`ichimoku_solution`] |
 //! | RMA / DEMA / TEMA / KAMA | period / [`KamaParams`] | [`rma`], [`dema`], [`tema`], [`kama`] | — |
 //! | Stochastic | [`StochasticParams::fast`] / [`full`](StochasticParams::full) | [`stochastics`] | [`stochastics_solution`] |
 //! | MACD | [`MacdParams::standard`] (12,26,9) | [`macd`] | [`macd_solution`] |
@@ -81,6 +83,27 @@
 //! | LinReg | [`LinRegParams::period_20`] | [`linear_regression`] | [`linear_regression_solution`] |
 //! | Williams %R | [`WillrParams::period_14`] | [`willr`] | [`willr_solution`] |
 //! | OBV | [`ObvParams::default_pack`] | [`obv`] | [`obv_solution`] |
+//! | A/D | [`AdParams::default_pack`] | [`ad`] | [`ad_solution`] |
+//! | CMF | [`CmfParams::period_20`] | [`cmf`] | [`cmf_solution`] |
+//! | Chaikin Osc | [`ChaikinOscParams::standard`] (3,10) | [`chaikin_oscillator`] | [`chaikin_oscillator_solution`] |
+//! | Force Index | [`ForceIndexParams::period_13`] | [`force_index`] | [`force_index_solution`] |
+//! | StochRSI | [`StochRsiParams::standard`] (14,14,3,3) | [`stoch_rsi`] | [`stoch_rsi_solution`] |
+//! | TSI | [`TsiParams::standard`] (25,13,13) | [`tsi`] | [`tsi_solution`] |
+//! | CMO | [`CmoParams::period_14`] | [`cmo`] | [`cmo_solution`] |
+//! | PPO / APO | [`PpoParams::standard`] (12,26,9) | [`ppo`], [`apo`] | [`ppo_solution`], [`apo_solution`] |
+//! | RMI | [`RmiParams::standard`] (20,5) | [`rmi`] | [`rmi_solution`] |
+//! | Connors RSI | [`ConnorsRsiParams::standard`] (3,2,100) | [`connors_rsi`] | [`connors_rsi_solution`] |
+//! | ALMA | [`AlmaParams::standard`] (9, 0.85, 6) | [`alma`] | — |
+//! | McGinley | [`McGinleyParams::period_14`] | [`mcginley`] | — |
+//! | Envelope | [`EnvelopeParams::standard`] (SMA 20 ± 2.5%) | [`envelope`] | [`envelope_solution`] |
+//! | BB Width | [`BollingerParams::standard`] | [`bb_width`] | [`bb_width_solution`] |
+//! | MA crossover | [`MaCrossParams::standard`] (SMA 10/30) | [`ma_crossover`] | [`ma_crossover_solution`] |
+//! | Coppock | [`CoppockParams::standard`] (10,14,11) | [`coppock`] | [`coppock_solution`] |
+//! | DPO | [`DpoParams::period_20`] | [`dpo`] | [`dpo_solution`] |
+//! | ZigZag | [`ZigZagParams::percent_5`] | [`zigzag`] | [`zigzag_solution`] |
+//! | Elder-Ray | [`ElderRayParams::period_13`] | [`elder_ray`] | [`elder_ray_solution`] |
+//! | KST | [`KstParams::standard`] | [`kst`] | [`kst_solution`] |
+//! | Choppiness | [`ChoppinessParams::period_14`] | [`choppiness`] | [`choppiness_solution`] |
 //! | CCI | [`CciParams::period_20`] | [`cci`] | [`cci_solution`] |
 //! | ADX / DI / DX | [`AdxParams::period_14`] | [`adx`] | [`adx_solution`] |
 //! | MOM / ROC / ROCP | [`MomParams::period_10`] | [`mom`], [`roc`], [`rocp`] | [`mom_solution`] |
@@ -88,6 +111,13 @@
 //! | Supertrend | [`SupertrendParams::standard`] | [`supertrend`] | [`supertrend_solution`] |
 //! | Parabolic SAR | [`SarParams::standard`] | [`sar`] | [`sar_solution`] |
 //! | TR / NATR | [`true_range_series`], [`natr`] | | — / via ATR |
+//! | AO / AC | [`AcceleratorParams::standard`] (5,34,5) | [`awesome_oscillator`], [`accelerator`] | [`accelerator_solution`] |
+//! | ASI / SI | [`AsiParams::limit_3`] | [`asi`], [`swing_index_series`] | [`asi_solution`] |
+//! | Intraday Intensity / % | [`IntradayIntensityParams::period_21`] | [`intraday_intensity`], [`intraday_intensity_pct`] | [`intraday_intensity_solution`], [`intraday_intensity_pct_solution`] |
+//! | Ease of Movement | [`EomParams::period_14`] | [`ease_of_movement`] | [`ease_of_movement_solution`] |
+//! | Pivot Points | [`PivotParams::traditional`] | [`pivot_points`] | [`pivot_points_solution`] |
+//! | 52-week High/Low | [`HighLow52Params::period_252`] | [`high_low_52`] | [`high_low_52_solution`] |
+//! | Rolling correlation | [`RollingCorrParams::period_20`] | [`rolling_correlation`] | [`rolling_correlation_solution`] |
 //!
 //! # Incremental / streaming state (live bars)
 //!
@@ -111,52 +141,128 @@
 //! - **Batch = stream path:** free functions / `Validated*::compute` route through the same
 //!   `*State` machines as live `push` (parity by construction).
 
+pub mod accelerator;
+pub mod ad;
 pub mod advanced_ma;
 pub mod adx;
+pub mod alma;
+pub mod asi;
 pub mod atr;
+pub mod bb_width;
 pub mod bollinger;
 pub mod cci;
+pub mod chaikin;
+pub mod choppiness;
+pub mod cmf;
+pub mod cmo;
 pub mod common;
+pub mod connors_rsi;
+pub mod coppock;
 pub mod donchian;
+pub mod dpo;
+pub mod elder_ray;
+pub mod envelope;
+pub mod eom;
+pub mod force_index;
+pub mod gmma;
+pub mod high_low_52;
+pub mod ichimoku;
+pub mod intraday_intensity;
 pub mod keltner;
+pub mod kst;
 pub mod linear_regression;
+pub mod ma_crossover;
 pub mod macd;
+pub mod mcginley;
 pub mod mfi;
 pub mod momentum;
 pub mod moving_average;
 pub mod obv;
+pub mod pivots;
+pub mod ppo;
 #[cfg(test)]
 mod proptests;
-pub mod ring;
+mod ring;
+pub mod rmi;
+pub mod rolling_corr;
 pub mod rsi;
 pub mod rvol;
 pub mod sar;
 pub mod state;
+pub mod stoch_rsi;
 pub mod stochastic;
 pub mod supertrend;
+pub mod tsi;
 pub mod vwap;
 pub mod willr;
+pub mod zigzag;
 
+#[doc(inline)]
+pub use accelerator::*;
+#[doc(inline)]
+pub use ad::*;
 #[doc(inline)]
 pub use advanced_ma::*;
 #[doc(inline)]
 pub use adx::*;
 #[doc(inline)]
+pub use alma::*;
+#[doc(inline)]
+pub use asi::*;
+#[doc(inline)]
 pub use atr::*;
+#[doc(inline)]
+pub use bb_width::*;
 #[doc(inline)]
 pub use bollinger::*;
 #[doc(inline)]
 pub use cci::*;
 #[doc(inline)]
+pub use chaikin::*;
+#[doc(inline)]
+pub use choppiness::*;
+#[doc(inline)]
+pub use cmf::*;
+#[doc(inline)]
+pub use cmo::*;
+#[doc(inline)]
 pub use common::StdevKind;
+#[doc(inline)]
+pub use connors_rsi::*;
+#[doc(inline)]
+pub use coppock::*;
 #[doc(inline)]
 pub use donchian::*;
 #[doc(inline)]
+pub use dpo::*;
+#[doc(inline)]
+pub use elder_ray::*;
+#[doc(inline)]
+pub use envelope::*;
+#[doc(inline)]
+pub use eom::*;
+#[doc(inline)]
+pub use force_index::*;
+#[doc(inline)]
+pub use gmma::*;
+#[doc(inline)]
+pub use high_low_52::*;
+#[doc(inline)]
+pub use ichimoku::*;
+#[doc(inline)]
+pub use intraday_intensity::*;
+#[doc(inline)]
 pub use keltner::*;
+#[doc(inline)]
+pub use kst::*;
 #[doc(inline)]
 pub use linear_regression::*;
 #[doc(inline)]
+pub use ma_crossover::*;
+#[doc(inline)]
 pub use macd::*;
+#[doc(inline)]
+pub use mcginley::*;
 #[doc(inline)]
 pub use mfi::*;
 #[doc(inline)]
@@ -166,6 +272,14 @@ pub use moving_average::*;
 #[doc(inline)]
 pub use obv::*;
 #[doc(inline)]
+pub use pivots::*;
+#[doc(inline)]
+pub use ppo::*;
+#[doc(inline)]
+pub use rmi::*;
+#[doc(inline)]
+pub use rolling_corr::*;
+#[doc(inline)]
 pub use rsi::*;
 #[doc(inline)]
 pub use rvol::*;
@@ -174,10 +288,16 @@ pub use sar::*;
 #[doc(inline)]
 pub use state::*;
 #[doc(inline)]
+pub use stoch_rsi::*;
+#[doc(inline)]
 pub use stochastic::*;
 #[doc(inline)]
 pub use supertrend::*;
 #[doc(inline)]
+pub use tsi::*;
+#[doc(inline)]
 pub use vwap::*;
 #[doc(inline)]
 pub use willr::*;
+#[doc(inline)]
+pub use zigzag::*;
