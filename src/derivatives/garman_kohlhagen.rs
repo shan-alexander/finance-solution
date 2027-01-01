@@ -286,6 +286,35 @@ pub fn gk_price(params: GkParams, option_type: OptionType) -> FinanceResult<f64>
     bsm_price(params.to_bsm(), option_type)
 }
 
+/// First-order Garman–Kohlhagen Greeks for a European foreign-exchange option.
+///
+/// Delta, gamma, vega, theta, and domestic rho come from the equivalent
+/// Black–Scholes–Merton calculation. Foreign rho is the derivative of the price with respect to
+/// the continuously compounded foreign interest rate.
+///
+/// # Errors
+/// Returns an error if any input is non-finite, spot or strike is not positive, or time or
+/// volatility is negative.
+///
+/// Returns [`crate::FinanceError::NonFinite`] if any computed Greek is NaN or infinite. A
+/// non-finite foreign rho is reported with field `"gk_greeks.rho_foreign"`; errors from the
+/// shared Black–Scholes–Merton Greeks retain their original fields.
+///
+/// # Examples
+/// ```
+/// use finance_solution::derivatives::{gk_greeks, GkParams, OptionType};
+/// use finance_solution::FinanceError;
+///
+/// let p = GkParams::atm_one_year(1.10, 0.04, 0.02, 0.12);
+/// assert!(gk_greeks(p, OptionType::Call).unwrap().rho_foreign < 0.0);
+///
+/// // Foreign rho overflows over an extremely long horizon, even with zero rates.
+/// let long = GkParams { time_years: 1e307, ..GkParams::atm_one_year(100.0, 0.0, 0.0, 0.0) };
+/// assert_eq!(
+///     gk_greeks(long, OptionType::Put),
+///     Err(FinanceError::NonFinite { field: "gk_greeks.rho_foreign", value: f64::INFINITY })
+/// );
+/// ```
 pub fn gk_greeks(params: GkParams, option_type: OptionType) -> FinanceResult<GkGreeks> {
     validate_gk_params(params)?;
     let bsm = params.to_bsm();
@@ -300,6 +329,7 @@ pub fn gk_greeks(params: GkParams, option_type: OptionType) -> FinanceResult<GkG
         OptionType::Call => -params.spot * tt * df_f * crate::derivatives::norm::norm_cdf(terms.d1),
         OptionType::Put => params.spot * tt * df_f * crate::derivatives::norm::norm_cdf(-terms.d1),
     };
+    require_finite("gk_greeks.rho_foreign", rho_foreign)?;
     Ok(GkGreeks {
         delta: g.delta,
         gamma: g.gamma,
@@ -316,12 +346,42 @@ pub fn gk_cross_greeks(params: GkParams, option_type: OptionType) -> FinanceResu
 }
 
 /// Put–call parity residual: `C − P − (S e^{-r_f T} − K e^{-r_d T})`.
+///
+/// For model prices this should be approximately zero, up to floating-point error.
+///
+/// # Errors
+/// Returns an error if any input is non-finite, spot or strike is not positive, or time or
+/// volatility is negative.
+///
+/// Returns [`crate::FinanceError::NonFinite`] if either option price is non-finite, or with field
+/// `"gk_parity_residual"` if the residual itself is NaN or infinite. The latter can occur even
+/// when both option prices are finite, because the discounted spot and strike are computed
+/// separately.
+///
+/// # Examples
+/// ```
+/// use finance_solution::derivatives::{gk_parity_residual, gk_price, GkParams, OptionType};
+/// use finance_solution::FinanceError;
+///
+/// let p = GkParams::atm_one_year(1.10, 0.04, 0.02, 0.12);
+/// assert!(gk_parity_residual(p).unwrap().abs() < 1e-10);
+///
+/// let extreme = GkParams::atm_one_year(1e200, -700.0, -700.0, 0.0);
+/// assert_eq!(gk_price(extreme, OptionType::Call).unwrap(), 0.0);
+/// assert_eq!(gk_price(extreme, OptionType::Put).unwrap(), 0.0);
+/// assert!(matches!(
+///     gk_parity_residual(extreme),
+///     Err(FinanceError::NonFinite { field: "gk_parity_residual", .. })
+/// ));
+/// ```
 pub fn gk_parity_residual(params: GkParams) -> FinanceResult<f64> {
     let c = gk_price(params, OptionType::Call)?;
     let p = gk_price(params, OptionType::Put)?;
     let df_d = (-params.domestic_rate * params.time_years).exp();
     let df_f = (-params.foreign_rate * params.time_years).exp();
-    Ok(c - p - (params.spot * df_f - params.strike * df_d))
+    let residual = c - p - (params.spot * df_f - params.strike * df_d);
+    require_finite("gk_parity_residual", residual)?;
+    Ok(residual)
 }
 
 pub fn gk_solution(params: GkParams, option_type: OptionType) -> FinanceResult<GkSolution> {
@@ -451,5 +511,123 @@ mod tests {
         let p = GkParams::atm_one_year(1.2, 0.03, 0.01, 0.15);
         let x = gk_cross_greeks(p, OptionType::Call).unwrap();
         assert!(x.vanna.is_finite() && x.volga.is_finite() && x.charm.is_finite());
+    }
+
+    fn assert_nonfinite<T: std::fmt::Debug>(result: FinanceResult<T>, expected: &str) {
+        match result {
+            Err(FinanceError::NonFinite { field, value }) => {
+                assert_eq!(field, expected);
+                assert!(!value.is_finite());
+            }
+            other => panic!("expected non-finite {}, got {:?}", expected, other),
+        }
+    }
+
+    #[test]
+    fn rejects_nonfinite_foreign_rho() {
+        let long = GkParams {
+            time_years: 1e307,
+            ..GkParams::atm_one_year(100.0, 0.0, 0.0, 0.0)
+        };
+        for (p, option) in [
+            (long, OptionType::Call),
+            (long, OptionType::Put),
+            (
+                GkParams {
+                    strike: 1e10,
+                    ..GkParams::atm_one_year(1.0, -100.0, -1000.0, 0.0)
+                },
+                OptionType::Put,
+            ),
+        ] {
+            assert!(bsm_greeks(p.to_bsm(), option).is_ok());
+            let field = "gk_greeks.rho_foreign";
+            assert_nonfinite(gk_greeks(p, option), field);
+            assert_nonfinite(ValidatedGk::new(p).unwrap().greeks(option), field);
+            let state = GkState::new(p, option).unwrap();
+            assert_nonfinite(state.greeks(), field);
+            assert_nonfinite(gk_solution(p, option), field);
+        }
+    }
+
+    #[test]
+    fn rejects_nonfinite_gk_parity_with_finite_prices() {
+        for p in [
+            GkParams::atm_one_year(1e200, -700.0, -700.0, 0.0),
+            GkParams {
+                strike: 1e10,
+                ..GkParams::atm_one_year(1e-200, -1.0, -710.0, 0.0)
+            },
+        ] {
+            assert!(gk_price(p, OptionType::Call).unwrap().is_finite());
+            assert!(gk_price(p, OptionType::Put).unwrap().is_finite());
+            assert_nonfinite(gk_parity_residual(p), "gk_parity_residual");
+        }
+    }
+
+    #[test]
+    fn preserves_finite_gk_results_and_validation_errors() {
+        let base = GkParams {
+            spot: 1.10,
+            strike: 1.05,
+            time_years: 0.5,
+            domestic_rate: 0.03,
+            foreign_rate: 0.01,
+            vol: 0.15,
+        };
+        for p in [
+            base,
+            GkParams {
+                time_years: 0.0,
+                domestic_rate: -1000.0,
+                foreign_rate: -1000.0,
+                ..base
+            },
+            GkParams { vol: 0.0, ..base },
+            GkParams {
+                domestic_rate: -0.02,
+                foreign_rate: -0.01,
+                ..base
+            },
+        ] {
+            let terms = bsm_terms(p.to_bsm()).unwrap();
+            let c = gk_price(p, OptionType::Call).unwrap();
+            let put = gk_price(p, OptionType::Put).unwrap();
+            let expected = c
+                - put
+                - (p.spot * (-p.foreign_rate * p.time_years).exp()
+                    - p.strike * (-p.domestic_rate * p.time_years).exp());
+            assert!(expected.is_finite());
+            assert_eq!(gk_parity_residual(p).unwrap().to_bits(), expected.to_bits());
+            for option in [OptionType::Call, OptionType::Put] {
+                let expected_rho = match option {
+                    OptionType::Call => {
+                        -p.spot
+                            * p.time_years
+                            * terms.dividend_discount
+                            * crate::derivatives::norm::norm_cdf(terms.d1)
+                    }
+                    OptionType::Put => {
+                        p.spot
+                            * p.time_years
+                            * terms.dividend_discount
+                            * crate::derivatives::norm::norm_cdf(-terms.d1)
+                    }
+                };
+                let g = gk_greeks(p, option).unwrap();
+                assert!(g.rho_foreign.is_finite());
+                assert_eq!(g.rho_foreign.to_bits(), expected_rho.to_bits());
+                let sol = gk_solution(p, option).unwrap();
+                assert_eq!(sol.greeks, g);
+                assert_eq!(sol.parity_residual.to_bits(), expected.to_bits());
+            }
+        }
+        let invalid = GkParams {
+            spot: f64::NAN,
+            ..base
+        };
+        assert_nonfinite(gk_greeks(invalid, OptionType::Call), "spot");
+        assert_nonfinite(gk_parity_residual(invalid), "spot");
+        assert_nonfinite(gk_solution(invalid, OptionType::Call), "spot");
     }
 }
